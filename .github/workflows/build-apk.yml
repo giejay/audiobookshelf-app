@@ -36,18 +36,38 @@ jobs:
       - name: copy to Android project
         run: npx cap sync
 
+      # A release build signed with one fixed key (repository secrets), so each
+      # build installs as an update over the last. Without the secrets (for
+      # example pull requests from forks) it falls back to a debug build.
       - name: build Android app
-        run: ./android/gradlew assembleDebug -p android --no-daemon
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          RELEASE_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          mkdir -p apk
+          if [ -n "$RELEASE_KEYSTORE_BASE64" ]; then
+            export RELEASE_KEYSTORE_FILE="$RUNNER_TEMP/release.keystore"
+            echo "$RELEASE_KEYSTORE_BASE64" | base64 -d > "$RELEASE_KEYSTORE_FILE"
+            ./android/gradlew assembleRelease -p android --no-daemon
+            rm -f "$RELEASE_KEYSTORE_FILE"
+            cp android/app/build/outputs/apk/release/app-release.apk apk/app.apk
+          else
+            echo "::warning::No release signing secrets; building a debug APK instead"
+            ./android/gradlew assembleDebug -p android --no-daemon
+            cp android/app/build/outputs/apk/debug/app-debug.apk apk/app.apk
+          fi
 
       - name: rename apk
-        working-directory: android/app/build/outputs/apk/debug/
+        working-directory: apk
         run: |
           build="$(date +%Y%m%d-%H%M%S)-$(git rev-parse --short HEAD)"
           name="audiobookshelf-${build}.apk"
-          mv -v app-debug.apk "${name}"
+          mv -v app.apk "${name}"
 
       - name: upload app
         uses: actions/upload-artifact@v4
         with:
           name: audiobookshelf-apk
-          path: android/app/build/outputs/apk/debug/*.apk
+          path: apk/*.apk
