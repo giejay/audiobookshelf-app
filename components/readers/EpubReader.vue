@@ -2,21 +2,6 @@
   <div id="epub-frame" class="w-full">
     <div id="viewer" class="h-full w-full"></div>
 
-    <!-- read-along: paged away from the narration -->
-    <div v-if="readAlong && readAlongUserMoved && readAlongSessionMatches" class="fixed left-0 bottom-9 w-full flex justify-center z-10 px-4 pointer-events-none" @touchstart.stop @touchend.stop @mousedown.stop @mouseup.stop>
-      <div class="flex rounded-full overflow-hidden text-xs bg-primary text-fg border border-white/10 pointer-events-auto">
-        <button type="button" class="flex items-center pl-3 pr-3 py-1.5" @click.stop="readAlongBackToAudio">
-          <span class="material-symbols text-base mr-1">undo</span>
-          Back to audio
-        </button>
-        <div class="w-px bg-white/20" />
-        <button type="button" class="flex items-center pl-3 pr-3 py-1.5" @click.stop="readAlongListenFromHere">
-          <span class="material-symbols text-base mr-1">headphones</span>
-          Listen here
-        </button>
-      </div>
-    </div>
-
     <div class="fixed left-0 bottom-0 h-8 w-full px-4 flex items-center" :class="isLightTheme ? 'bg-white text-black' : isDarkTheme ? 'bg-[#232323] text-white/80' : 'bg-black text-white/80'">
       <p v-if="totalLocations" class="text-xs text-slate-600">Location {{ currentLocationNum }} of {{ totalLocations }}</p>
       <div class="flex-grow" />
@@ -58,8 +43,11 @@ export default {
       readAlongTicking: false,
       readAlongNavigating: false,
       readAlongLastUserActionAt: 0,
-      // turned pages by hand: stop following the audio until Back to audio / Listen here
+      // turned pages by hand: don't follow the audio until it plays again
       readAlongUserMoved: false,
+      // where the audio was before paging ({ time, wasPlaying }), for readAlongReturn
+      readAlongReturnTo: null,
+      readAlongPaging: null,
       /** @type {ePub.Book} */
       book: null,
       /** @type {ePub.Rendition} */
@@ -84,10 +72,14 @@ export default {
       this.refreshUI()
     },
     '$store.state.playerIsPlaying'(playing) {
-      // pressing play after reading ahead (or back) continues from the page being read
-      if (playing && this.readAlong && this.readAlongUserMoved && this.readAlongSessionMatches && this.readAlongItems.length) {
-        this.readAlongListenFromHere()
+      // play after paging: the audio is already at the page, so follow it again from there
+      if (playing && this.readAlong && this.readAlongUserMoved && this.readAlongSessionMatches) {
+        this.readAlongUserMoved = false
+        this.readAlongReturnTo = null
       }
+    },
+    readAlongReturnTo(back) {
+      this.$emit('read-along-return', back ? back.time : null)
     }
   },
   computed: {
@@ -197,19 +189,19 @@ export default {
       this.rendition.spread(settings.spread || 'auto')
     },
     goToChapter(href) {
-      this.readAlongNoteUserAction()
+      this.readAlongNoteUserAction(true)
       return this.rendition?.display(href)
     },
     async prev() {
       if (this.rendition) {
-        this.readAlongNoteUserAction()
+        this.readAlongNoteUserAction(true)
         await this.afterSnap()
         this.rendition.prev()
       }
     },
     async next() {
       if (this.rendition) {
-        this.readAlongNoteUserAction()
+        this.readAlongNoteUserAction(true)
         await this.afterSnap()
         this.rendition.next()
       }
@@ -345,10 +337,10 @@ export default {
     relocated(location) {
       console.log(`[EpubReader] relocated ${location.start.cfi}`)
       // the reader turned the page themselves (a swipe, tap, volume key or the
-      // table of contents), not a resize or our own following: stop following
-      // until they choose Back to audio or Listen here
+      // table of contents), not a resize or our own following: the audio
+      // pauses and moves along with the pages
       if (this.readAlong && !this.readAlongNavigating && !this.inittingDisplay && Date.now() - this.readAlongLastUserActionAt < READALONG_USER_ACTION_MS) {
-        this.readAlongUserMoved = true
+        this.readAlongOnUserPaged()
       }
       if (this.inittingDisplay) {
         console.log(`[EpubReader] relocated but initting display ${location.start.cfi}`)
@@ -541,9 +533,19 @@ export default {
         const item = this.readAlongItems[i]
         if (item.href !== href) continue
         const el = contents.document.getElementById(item.id)
-        if (el && compare.compare(contents.cfiFromNode(el), startCfi) >= 0) return i
+        if (!el) continue
+        const elCfi = contents.cfiFromNode(el)
+        if (compare.compare(elCfi, startCfi) >= 0) return i
+        // the page starts right at the beginning of this sentence's text (".../1:0)")
+        if (startCfi.startsWith(elCfi.slice(0, -1) + '/') && /\/1:0\)$/.test(startCfi)) return i
       }
       return -1
+    },
+    /** For pages without narrated text (a chapter title): the first sentence of a later chapter, or -1. */
+    readAlongFirstIndexAfterPage() {
+      const sectionIndex = this.rendition.currentLocation()?.start?.index
+      if (sectionIndex === undefined) return -1
+      return this.readAlongItems.findIndex((item) => (this.book.spine.get(item.href)?.index ?? -1) > sectionIndex)
     },
     /**
      * Listen from the page being read. While this book is already playing and
@@ -556,6 +558,7 @@ export default {
         return
       }
       let index = this.readAlongFirstVisibleIndex()
+      if (index < 0) index = this.readAlongFirstIndexAfterPage()
       if (index < 0) index = this.readAlongCurrent
       if (!this.readAlongItems[index]) {
         this.$toast.info('No narrated text on this page')
@@ -567,6 +570,7 @@ export default {
     async readAlongPlayFrom(index) {
       const item = this.readAlongItems[index]
       this.readAlongUserMoved = false
+      this.readAlongReturnTo = null
       if (this.readAlongSessionMatches) {
         await AbsAudioPlayer.seek({ value: item.start })
         if (!this.$store.state.playerIsPlaying) AbsAudioPlayer.playPlayer()
@@ -577,10 +581,41 @@ export default {
       }
       await this.readAlongShow(index)
     },
-    /** Stops reading elsewhere: goes back to the sentence being narrated. */
-    async readAlongBackToAudio() {
+    /**
+     * The reader turned a page by hand. While this book's audio is loaded, the
+     * audio pauses and moves to the first sentence of the new page, so play
+     * continues from what is on screen. The position from before the first
+     * turn is kept for readAlongReturn. Turns are handled one after another.
+     */
+    readAlongOnUserPaged() {
+      this.readAlongUserMoved = true
+      this.readAlongPaging = (this.readAlongPaging || Promise.resolve()).then(async () => {
+        if (!this.readAlongSessionMatches || !this.readAlongItems.length) return
+        try {
+          if (!this.readAlongReturnTo) {
+            const { value } = await AbsAudioPlayer.getCurrentTime()
+            this.readAlongReturnTo = { time: Number(value) || 0, wasPlaying: this.$store.state.playerIsPlaying }
+          }
+          if (this.$store.state.playerIsPlaying) await AbsAudioPlayer.pausePlayer()
+          let index = this.readAlongFirstVisibleIndex()
+          if (index < 0) index = this.readAlongFirstIndexAfterPage()
+          if (index < 0) return
+          await AbsAudioPlayer.seek({ value: this.readAlongItems[index].start })
+          await this.readAlongShow(index)
+        } catch (error) {
+          console.error('[EpubReader] moving the audio along with the page failed', error)
+        }
+      })
+    },
+    /** Undoes the paging: back to where the audio was before the first page turn. */
+    async readAlongReturn() {
+      const back = this.readAlongReturnTo
+      if (!back) return
+      this.readAlongReturnTo = null
       this.readAlongUserMoved = false
-      if (this.readAlongCurrent >= 0) await this.readAlongShow(this.readAlongCurrent)
+      await AbsAudioPlayer.seek({ value: back.time })
+      await this.readAlongShow(this.readAlongIndexAt(back.time))
+      if (back.wasPlaying) AbsAudioPlayer.playPlayer()
     },
     /** A long press on the page (from Reader): play from the sentence under the finger. */
     readAlongPlayFromTarget(target) {
@@ -679,9 +714,15 @@ export default {
         }
       }
     },
-    /** Remembers that the next relocation comes from the reader's own hand. */
-    readAlongNoteUserAction() {
+    /**
+     * Remembers that the next relocation comes from the reader's own hand. A
+     * page turn or chapter jump also stops following right away: otherwise the
+     * tick can pull the reader back to the audio before epubjs reports the new
+     * location, and two displays at once leave epubjs stuck.
+     */
+    readAlongNoteUserAction(navigating = false) {
       this.readAlongLastUserActionAt = Date.now()
+      if (navigating && this.readAlong) this.readAlongUserMoved = true
     },
     applyTheme() {
       if (!this.rendition) return

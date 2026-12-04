@@ -7,6 +7,10 @@
           <span class="material-symbols text-3xl text-fg">chevron_left</span>
         </button>
         <div class="flex-grow" />
+        <button v-if="readAlong && readAlongReturnTime !== null" type="button" class="inline-flex items-center mx-2 px-2 py-1 rounded-full border border-current text-sm text-fg" @click.stop="clickReadAlongReturn">
+          <span class="material-symbols text-xl text-fg mr-1">undo</span>
+          {{ $secondsToTimestamp(readAlongReturnTime) }}
+        </button>
         <button v-if="readAlong" type="button" class="inline-flex mx-2" @click.stop="clickListenBtn">
           <span class="material-symbols text-2xl text-fg">headphones</span>
         </button>
@@ -25,7 +29,7 @@
     </div>
 
     <!-- ereader -->
-    <component v-if="readerComponentName" ref="readerComponent" :is="readerComponentName" :url="ebookUrl" :library-item="selectedLibraryItem" :is-local="isLocal" :keep-progress="keepProgress" :read-along="readAlong" :start-audio="readAlongStartAudio" :showing-toolbar="showingToolbar" @touchstart="touchstart" @touchend="touchend" @loaded="readerLoaded" @hook:mounted="readerMounted" />
+    <component v-if="readerComponentName" ref="readerComponent" :is="readerComponentName" :url="ebookUrl" :library-item="selectedLibraryItem" :is-local="isLocal" :keep-progress="keepProgress" :read-along="readAlong" :start-audio="readAlongStartAudio" :showing-toolbar="showingToolbar" @read-along-return="readAlongReturnTime = $event" @touchstart="touchstart" @touchend="touchend" @loaded="readerLoaded" @hook:mounted="readerMounted" />
 
     <!-- table of contents modal -->
     <modals-fullscreen-modal v-model="showTOCModal" :theme="ereaderTheme">
@@ -151,6 +155,8 @@ export default {
       touchIdentifier: null,
       touchendTarget: null,
       touchendPoint: null,
+      // read-along: audio time from before paging, offered as "go back" in the menu
+      readAlongReturnTime: null,
       showingToolbar: false,
       showTOCModal: false,
       showSettingsModal: false,
@@ -173,6 +179,7 @@ export default {
   watch: {
     show: {
       handler(newVal) {
+        this.readAlongReturnTime = null
         if (newVal) {
           this.comicHasMetadata = false
           this.registerListeners()
@@ -408,6 +415,10 @@ export default {
     clickListenBtn() {
       this.hideToolbar()
       this.$refs.readerComponent?.readAlongListenFromHere?.()
+    },
+    clickReadAlongReturn() {
+      this.hideToolbar()
+      this.$refs.readerComponent?.readAlongReturn?.()
     },
     clickSettingsBtn() {
       this.hideToolbar()
