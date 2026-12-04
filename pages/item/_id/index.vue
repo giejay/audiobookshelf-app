@@ -514,10 +514,20 @@ export default {
         this.$store.commit('showReader', { libraryItem: this.libraryItem, keepProgress: true })
       }
     },
-    /** Opens the read-along epub, starting this book's audio if something else (or nothing) is playing. */
+    /**
+     * Opens the read-along and starts the audio from where the reader opens
+     * (the reader picks the newer of the reading and listening positions).
+     */
     openReadAlong(file) {
-      if (!this.isPlaying) this.play()
-      this.$store.commit('showReader', { libraryItem: this.libraryItem, keepProgress: false, fileId: file.ino, readAlong: true })
+      if (this.$readAlong.isPrimary(this.libraryItem)) {
+        // the read-along is the book's own ebook: use a download if there is one,
+        // and save the reading position as usual
+        const libraryItem = this.localLibraryItem?.media?.ebookFile ? this.localLibraryItem : this.libraryItem
+        this.$store.commit('showReader', { libraryItem, keepProgress: true, readAlong: true, startAudio: true })
+      } else {
+        // a supplementary ebook: its positions don't fit the primary epub, so don't save them
+        this.$store.commit('showReader', { libraryItem: this.libraryItem, keepProgress: false, fileId: file.ino, readAlong: true, startAudio: true })
+      }
     },
     playAtTimestamp(seconds) {
       this.play(seconds)

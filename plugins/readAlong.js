@@ -9,6 +9,12 @@ import { Preferences } from '@capacitor/preferences'
 export const READALONG_SUFFIX = '.readaloud.epub'
 const WORKER_URL_KEY = 'readAlongWorkerUrl'
 
+/** Whether an ebook file (server or downloaded) is a read-along epub. */
+export function isReadAlongFile(file) {
+  const name = file?.metadata?.filename || file?.metadata?.path || file?.filename || ''
+  return name.toLowerCase().endsWith(READALONG_SUFFIX)
+}
+
 export default function ({ store, $nativeHttp }, inject) {
   let workerUrl = null
   let loaded = false
@@ -31,17 +37,24 @@ export default function ({ store, $nativeHttp }, inject) {
       return workerUrl
     },
 
+    isReadAlongFile,
+
     /** The read-along epub among an item's files, or null. */
     findFile(libraryItem) {
       const files = libraryItem?.libraryFiles || []
-      return files.find((f) => f.fileType === 'ebook' && f.metadata?.filename?.toLowerCase().endsWith(READALONG_SUFFIX)) || null
+      return files.find((f) => f.fileType === 'ebook' && isReadAlongFile(f)) || null
+    },
+
+    /** Whether the item's primary ebook is its read-along (so it downloads and syncs progress). */
+    isPrimary(libraryItem) {
+      return isReadAlongFile(libraryItem?.media?.ebookFile)
     },
 
     /** Whether the worker could build a read-along for this item. */
     canBuild(libraryItem) {
       const media = libraryItem?.media
       if (!media || libraryItem.mediaType !== 'book' || libraryItem.isLocal) return false
-      const hasEpub = (libraryItem.libraryFiles || []).some((f) => f.fileType === 'ebook' && f.metadata?.ext?.toLowerCase() === '.epub' && !f.metadata.filename.toLowerCase().endsWith(READALONG_SUFFIX))
+      const hasEpub = (libraryItem.libraryFiles || []).some((f) => f.fileType === 'ebook' && f.metadata?.ext?.toLowerCase() === '.epub' && !isReadAlongFile(f))
       return hasEpub && (media.tracks?.length || media.numTracks || media.audioFiles?.length) > 0
     },
 

@@ -29,7 +29,9 @@ export default {
     isLocal: Boolean,
     keepProgress: Boolean,
     // highlight the sentence being read in the audiobook (read-along epub)
-    readAlong: Boolean
+    readAlong: Boolean,
+    // start the audio from the reading position once the book is open
+    startAudio: Boolean
   },
   data() {
     return {
@@ -41,6 +43,8 @@ export default {
       readAlongTicking: false,
       readAlongNavigating: false,
       readAlongFollowPausedUntil: 0,
+      // turned pages by hand since the reader last followed the audio
+      readAlongUserMoved: false,
       /** @type {ePub.Book} */
       book: null,
       /** @type {ePub.Rendition} */
@@ -63,6 +67,12 @@ export default {
   watch: {
     isPlayerOpen() {
       this.refreshUI()
+    },
+    '$store.state.playerIsPlaying'(playing) {
+      // pressing play after reading ahead (or back) continues from the page being read
+      if (playing && this.readAlong && this.readAlongUserMoved && this.readAlongSessionMatches && this.readAlongItems.length) {
+        this.readAlongListenFromHere()
+      }
     }
   },
   computed: {
@@ -188,6 +198,9 @@ export default {
      */
     async updateProgress(payload) {
       if (!this.keepProgress) return
+      // remember when the reading position was saved, to tell later whether the
+      // audio has moved on since (see readAlongInitialAudioTime)
+      if (this.readAlong) localStorage.setItem(this.readAlongSavedAtKey(), String(Date.now()))
 
       // Update local item
       if (this.localLibraryItemId) {
@@ -299,6 +312,7 @@ export default {
       if (this.readAlong && !this.readAlongNavigating && !this.inittingDisplay) {
         // the reader turned the page themselves
         this.readAlongFollowPausedUntil = Date.now() + READALONG_FOLLOW_PAUSE_MS
+        this.readAlongUserMoved = true
       }
       if (this.inittingDisplay) {
         console.log(`[EpubReader] relocated but initting display ${location.start.cfi}`)
@@ -362,12 +376,22 @@ export default {
         flow: 'paginated'
       })
 
-      reader.book.ready.then(() => {
+      reader.book.ready.then(async () => {
         console.log('%c [EpubReader] Book ready', 'color:cyan;')
 
         let displayCfi = reader.book.locations.start
         if (this.savedEbookLocation && reader.book.spine.get(this.savedEbookLocation)) {
           displayCfi = this.savedEbookLocation
+        }
+
+        // read-along: open where the audio is, if it moved on since the last read here
+        let readAlongStartIndex = -1
+        if (this.readAlong && (await this.loadReadAlongSync())) {
+          const audioTime = await this.readAlongInitialAudioTime()
+          if (audioTime !== null) {
+            readAlongStartIndex = Math.max(0, this.readAlongIndexAt(audioTime))
+            displayCfi = this.readAlongItems[readAlongStartIndex].href
+          }
         }
 
         reader.rendition.on('displayed', async () => {
@@ -418,19 +442,21 @@ export default {
         // TODO: To get the correct page need to render twice. On book ready and after first display. Figure out why
         console.log(`[EpubReader] Displaying cfi ${displayCfi}`)
         this.currentLocationCfi = displayCfi
-        reader.rendition.display(displayCfi).then(() => {
-          reader.rendition.display(displayCfi).then(() => {
-            this.inittingDisplay = false
-          })
-        })
+        await reader.rendition.display(displayCfi)
+        await reader.rendition.display(displayCfi)
+        this.inittingDisplay = false
 
-        if (this.readAlong) this.initReadAlong()
+        if (this.readAlongItems.length) {
+          if (readAlongStartIndex >= 0) await this.readAlongShow(readAlongStartIndex)
+          this.initReadAlong()
+          if (this.startAudio) this.readAlongListenFromHere()
+        }
       })
     },
     //
     // Read-along: highlight the sentence the audiobook is reading
     //
-    async initReadAlong() {
+    async loadReadAlongSync() {
       try {
         let sync = await this.book.load(READALONG_SYNC_HREF)
         if (typeof sync === 'string') sync = JSON.parse(sync)
@@ -438,12 +464,73 @@ export default {
         this.readAlongItems = Object.freeze(items)
         this.readAlongIndexById = new Map(items.map((item, i) => [`${item.href}#${item.id}`, i]))
         console.log(`[EpubReader] read-along with ${items.length} sentences`)
+        return items.length > 0
       } catch (error) {
         console.error('[EpubReader] failed to load read-along sync map', error)
         this.$toast.error('This read-along file has no sync data')
+        return false
+      }
+    },
+    readAlongSavedAtKey() {
+      return `readAlongEbookSavedAt-${this.serverLibraryItemId || this.localLibraryItemId || this.libraryItemId}`
+    },
+    /**
+     * Where to open the book on the audio timeline, or null to open at the saved
+     * reading position: the player's position when this book is playing, else
+     * the saved listening position if it was saved after the last reading here.
+     */
+    async readAlongInitialAudioTime() {
+      if (this.readAlongSessionMatches) {
+        const { value } = await AbsAudioPlayer.getCurrentTime().catch(() => ({}))
+        if (Number(value) > 0) return Number(value)
+      }
+      const progress = this.userItemProgress
+      const audioTime = Number(progress?.currentTime) || 0
+      if (!audioTime) return null
+      if (!this.savedEbookLocation) return audioTime
+      const ebookSavedAt = Number(localStorage.getItem(this.readAlongSavedAtKey())) || 0
+      // the server bumps lastUpdate for reading too, so allow a little slack
+      return Number(progress.lastUpdate) > ebookSavedAt + 10000 ? audioTime : null
+    },
+    /** The first sentence on the page being read, or -1. */
+    readAlongFirstVisibleIndex() {
+      const location = this.rendition.currentLocation()
+      const startCfi = location?.start?.cfi
+      const href = location?.start?.href
+      const contents = href && this.readAlongContentsFor(href)
+      if (!startCfi || !contents) return -1
+      const compare = new ePub.CFI()
+      for (let i = 0; i < this.readAlongItems.length; i++) {
+        const item = this.readAlongItems[i]
+        if (item.href !== href) continue
+        const el = contents.document.getElementById(item.id)
+        if (el && compare.compare(contents.cfiFromNode(el), startCfi) >= 0) return i
+      }
+      return -1
+    },
+    /** Plays the audio from the first sentence on the page being read. */
+    async readAlongListenFromHere() {
+      let index = this.readAlongFirstVisibleIndex()
+      if (index < 0) index = this.readAlongCurrent
+      const item = this.readAlongItems[index]
+      if (!item) {
+        this.$toast.info('No narrated text on this page')
         return
       }
+      this.readAlongUserMoved = false
+      this.readAlongFollowPausedUntil = 0
 
+      if (this.readAlongSessionMatches) {
+        await AbsAudioPlayer.seek({ value: item.start })
+        if (!this.$store.state.playerIsPlaying) AbsAudioPlayer.playPlayer()
+      } else {
+        const libraryItemId = this.isLocal ? this.libraryItem.id : this.libraryItem.localLibraryItem?.id || this.libraryItem.id
+        this.$store.commit('setPlayerIsStartingPlayback', libraryItemId)
+        this.$eventBus.$emit('play-item', { libraryItemId, serverLibraryItemId: this.serverLibraryItemId, startTime: item.start })
+      }
+      await this.readAlongShow(index)
+    },
+    initReadAlong() {
       // double-tap a sentence to play from there
       this.rendition.hooks.content.register((contents) => {
         contents.document.addEventListener('dblclick', (event) => this.readAlongSeekToElement(contents, event.target))
@@ -517,6 +604,7 @@ export default {
     },
     async readAlongDisplay(target) {
       this.readAlongNavigating = true
+      this.readAlongUserMoved = false
       try {
         await this.rendition.display(target)
       } finally {

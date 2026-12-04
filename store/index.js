@@ -24,6 +24,7 @@ export const state = () => ({
   ereaderKeepProgress: false,
   ereaderFileId: null,
   ereaderReadAlong: false,
+  ereaderStartAudio: false,
   showSideDrawer: false,
   isNetworkListenerInit: false,
   serverSettings: null,
@@ -195,11 +196,14 @@ export const mutations = {
   setIsNetworkUnmetered(state, val) {
     state.isNetworkUnmetered = val
   },
-  showReader(state, { libraryItem, keepProgress, fileId, readAlong = false }) {
+  showReader(state, { libraryItem, keepProgress, fileId, readAlong = false, startAudio = false }) {
     state.selectedLibraryItem = libraryItem
     state.ereaderKeepProgress = keepProgress
     state.ereaderFileId = fileId
+    // read-along mode also turns on by itself when the opened epub is a read-along
     state.ereaderReadAlong = readAlong
+    // start the audio from the reading position once the book is open
+    state.ereaderStartAudio = startAudio
 
     state.showReader = true
   },

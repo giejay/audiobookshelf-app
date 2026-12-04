@@ -7,6 +7,9 @@
           <span class="material-symbols text-3xl text-fg">chevron_left</span>
         </button>
         <div class="flex-grow" />
+        <button v-if="readAlong" type="button" class="inline-flex mx-2" @click.stop="clickListenBtn">
+          <span class="material-symbols text-2xl text-fg">headphones</span>
+        </button>
         <button v-if="isComic || isEpub" type="button" class="inline-flex mx-2" @click.stop="clickTOCBtn">
           <span class="material-symbols text-2xl text-fg">format_list_bulleted</span>
         </button>
@@ -22,7 +25,7 @@
     </div>
 
     <!-- ereader -->
-    <component v-if="readerComponentName" ref="readerComponent" :is="readerComponentName" :url="ebookUrl" :library-item="selectedLibraryItem" :is-local="isLocal" :keep-progress="keepProgress" :read-along="readAlong" :showing-toolbar="showingToolbar" @touchstart="touchstart" @touchend="touchend" @loaded="readerLoaded" @hook:mounted="readerMounted" />
+    <component v-if="readerComponentName" ref="readerComponent" :is="readerComponentName" :url="ebookUrl" :library-item="selectedLibraryItem" :is-local="isLocal" :keep-progress="keepProgress" :read-along="readAlong" :start-audio="readAlongStartAudio" :showing-toolbar="showingToolbar" @touchstart="touchstart" @touchend="touchend" @loaded="readerLoaded" @hook:mounted="readerMounted" />
 
     <!-- table of contents modal -->
     <modals-fullscreen-modal v-model="showTOCModal" :theme="ereaderTheme">
@@ -129,6 +132,7 @@
 import { Capacitor } from '@capacitor/core'
 import { VolumeButtons } from '@capacitor-community/volume-buttons'
 import { KeepAwake } from '@capacitor-community/keep-awake'
+import { isReadAlongFile } from '@/plugins/readAlong'
 
 export default {
   data() {
@@ -340,7 +344,10 @@ export default {
       return this.$store.state.ereaderKeepProgress
     },
     readAlong() {
-      return this.isEpub && this.$store.state.ereaderReadAlong
+      return this.isEpub && (this.$store.state.ereaderReadAlong || isReadAlongFile(this.ebookFile))
+    },
+    readAlongStartAudio() {
+      return this.readAlong && this.$store.state.ereaderStartAudio
     },
     ebookFileId() {
       return this.$store.state.ereaderFileId
@@ -379,6 +386,10 @@ export default {
         this.chapters = this.$refs.readerComponent?.chapters || []
         this.showTOCModal = true
       }
+    },
+    clickListenBtn() {
+      this.hideToolbar()
+      this.$refs.readerComponent?.readAlongListenFromHere?.()
     },
     clickSettingsBtn() {
       this.hideToolbar()
