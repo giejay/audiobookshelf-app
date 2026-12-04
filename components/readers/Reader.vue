@@ -134,6 +134,8 @@ import { VolumeButtons } from '@capacitor-community/volume-buttons'
 import { KeepAwake } from '@capacitor-community/keep-awake'
 import { isReadAlongFile } from '@/plugins/readAlong'
 
+const DOUBLE_TAP_MS = 300
+
 export default {
   data() {
     return {
@@ -143,6 +145,9 @@ export default {
       touchendY: 0,
       touchstartTime: 0,
       touchIdentifier: null,
+      touchendTarget: null,
+      lastTap: null,
+      singleTapTimer: null,
       showingToolbar: false,
       showTOCModal: false,
       showSettingsModal: false,
@@ -418,6 +423,8 @@ export default {
       if (touchDistance < 30) {
         if (this.showSettingsModal) {
           this.showSettingsModal = false
+        } else if (this.readAlong) {
+          this.readAlongTap()
         } else {
           this.toggleToolbar()
         }
@@ -437,6 +444,27 @@ export default {
         }
       }
     },
+    /**
+     * Touch screens don't send dblclick, so double taps are found here: a second
+     * tap close by within DOUBLE_TAP_MS plays from the sentence under it; a
+     * single tap still toggles the toolbar, just a moment later.
+     */
+    readAlongTap() {
+      const now = Date.now()
+      const last = this.lastTap
+      const isDouble = last && now - last.time < DOUBLE_TAP_MS && Math.abs(this.touchendX - last.x) < 40 && Math.abs(this.touchendY - last.y) < 40
+      clearTimeout(this.singleTapTimer)
+      if (isDouble) {
+        this.lastTap = null
+        this.$refs.readerComponent?.readAlongDoubleTap?.(this.touchendTarget)
+        return
+      }
+      this.lastTap = { time: now, x: this.touchendX, y: this.touchendY }
+      this.singleTapTimer = setTimeout(() => {
+        this.lastTap = null
+        this.toggleToolbar()
+      }, DOUBLE_TAP_MS)
+    },
     showToolbar() {
       this.showingToolbar = true
       this.$showHideStatusBar(true)
@@ -450,8 +478,8 @@ export default {
       else this.showToolbar()
     },
     touchstart(e) {
-      // Ignore rapid touch
-      if (this.touchstartTime && Date.now() - this.touchstartTime < 250) {
+      // Ignore rapid touch (but read-along needs quick second taps for double tap)
+      if (!this.readAlong && this.touchstartTime && Date.now() - this.touchstartTime < 250) {
         return
       }
 
@@ -467,6 +495,7 @@ export default {
 
       this.touchendX = e.changedTouches[0].screenX
       this.touchendY = e.changedTouches[0].screenY
+      this.touchendTarget = e.changedTouches[0].target || e.target
       this.handleGesture()
     },
     closeEvt() {
