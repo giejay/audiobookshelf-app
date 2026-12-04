@@ -23,6 +23,7 @@ export const state = () => ({
   showReader: false,
   ereaderKeepProgress: false,
   ereaderFileId: null,
+  ereaderReadAlong: false,
   showSideDrawer: false,
   isNetworkListenerInit: false,
   serverSettings: null,
@@ -194,10 +195,11 @@ export const mutations = {
   setIsNetworkUnmetered(state, val) {
     state.isNetworkUnmetered = val
   },
-  showReader(state, { libraryItem, keepProgress, fileId }) {
+  showReader(state, { libraryItem, keepProgress, fileId, readAlong = false }) {
     state.selectedLibraryItem = libraryItem
     state.ereaderKeepProgress = keepProgress
     state.ereaderFileId = fileId
+    state.ereaderReadAlong = readAlong
 
     state.showReader = true
   },

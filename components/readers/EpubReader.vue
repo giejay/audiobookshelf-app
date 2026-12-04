@@ -12,6 +12,12 @@
 
 <script>
 import ePub from 'epubjs'
+import { AbsAudioPlayer } from '@/plugins/capacitor'
+
+const READALONG_SYNC_HREF = 'readaloud/sync.json'
+const READALONG_TICK_MS = 250
+// after the reader turns a page by hand, stop following the audio for a while
+const READALONG_FOLLOW_PAUSE_MS = 15000
 
 export default {
   props: {
@@ -21,10 +27,20 @@ export default {
       default: () => {}
     },
     isLocal: Boolean,
-    keepProgress: Boolean
+    keepProgress: Boolean,
+    // highlight the sentence being read in the audiobook (read-along epub)
+    readAlong: Boolean
   },
   data() {
     return {
+      readAlongItems: [],
+      readAlongIndexById: null,
+      readAlongCurrent: -1,
+      readAlongEl: null,
+      readAlongTimer: null,
+      readAlongTicking: false,
+      readAlongNavigating: false,
+      readAlongFollowPausedUntil: 0,
       /** @type {ePub.Book} */
       book: null,
       /** @type {ePub.Rendition} */
@@ -112,6 +128,8 @@ export default {
       const fontColor = isDark ? '#fff' : isBlack ? '#fff' : '#000'
       const backgroundColor = isDark ? 'rgb(35 35 35)' : isBlack ? 'rgb(0 0 0)' : 'rgb(255, 255, 255)'
 
+      const highlight = isDark || isBlack ? 'rgba(255, 196, 0, 0.35)' : 'rgba(255, 196, 0, 0.45)'
+
       return {
         '*': {
           color: `${fontColor}!important`,
@@ -121,8 +139,20 @@ export default {
         },
         a: {
           color: `${fontColor}!important`
+        },
+        // more specific than "*", so it wins over the theme background
+        '.readalong-active': {
+          'background-color': `${highlight}!important`,
+          'border-radius': '3px'
         }
       }
+    },
+    /** The playback session is for this book (streamed or downloaded). */
+    readAlongSessionMatches() {
+      const session = this.$store.state.currentPlaybackSession
+      if (!session) return false
+      const ids = [this.serverLibraryItemId, this.libraryItem?.id, this.localLibraryItemId].filter(Boolean)
+      return ids.includes(session.libraryItemId) || ids.includes(session.localLibraryItem?.id) || ids.includes(session.localLibraryItem?.libraryItemId)
     }
   },
   methods: {
@@ -266,6 +296,10 @@ export default {
     /** @param {string} location - CFI of the new location */
     relocated(location) {
       console.log(`[EpubReader] relocated ${location.start.cfi}`)
+      if (this.readAlong && !this.readAlongNavigating && !this.inittingDisplay) {
+        // the reader turned the page themselves
+        this.readAlongFollowPausedUntil = Date.now() + READALONG_FOLLOW_PAUSE_MS
+      }
       if (this.inittingDisplay) {
         console.log(`[EpubReader] relocated but initting display ${location.start.cfi}`)
         return
@@ -349,6 +383,8 @@ export default {
 
         reader.rendition.on('rendered', (section, view) => {
           this.applyTheme()
+          // a (re)rendered chapter has lost its highlight; show it again on the next tick
+          if (this.readAlong) this.readAlongCurrent = -1
           console.log('%c [EpubReader] Rendition rendered', 'color:red;', section, view)
         })
 
@@ -387,7 +423,118 @@ export default {
             this.inittingDisplay = false
           })
         })
+
+        if (this.readAlong) this.initReadAlong()
       })
+    },
+    //
+    // Read-along: highlight the sentence the audiobook is reading
+    //
+    async initReadAlong() {
+      try {
+        let sync = await this.book.load(READALONG_SYNC_HREF)
+        if (typeof sync === 'string') sync = JSON.parse(sync)
+        const items = (sync?.items || []).slice().sort((a, b) => a.start - b.start)
+        this.readAlongItems = Object.freeze(items)
+        this.readAlongIndexById = new Map(items.map((item, i) => [`${item.href}#${item.id}`, i]))
+        console.log(`[EpubReader] read-along with ${items.length} sentences`)
+      } catch (error) {
+        console.error('[EpubReader] failed to load read-along sync map', error)
+        this.$toast.error('This read-along file has no sync data')
+        return
+      }
+
+      // double-tap a sentence to play from there
+      this.rendition.hooks.content.register((contents) => {
+        contents.document.addEventListener('dblclick', (event) => this.readAlongSeekToElement(contents, event.target))
+      })
+
+      clearInterval(this.readAlongTimer)
+      this.readAlongTimer = setInterval(this.readAlongTick, READALONG_TICK_MS)
+    },
+    /** Index of the last sentence that starts at or before `time`. */
+    readAlongIndexAt(time) {
+      const items = this.readAlongItems
+      let lo = 0
+      let hi = items.length - 1
+      let found = -1
+      while (lo <= hi) {
+        const mid = (lo + hi) >> 1
+        if (items[mid].start <= time) {
+          found = mid
+          lo = mid + 1
+        } else {
+          hi = mid - 1
+        }
+      }
+      return found
+    },
+    async readAlongTick() {
+      if (this.readAlongTicking || this.inittingDisplay || !this.readAlongItems.length || !this.readAlongSessionMatches) return
+      this.readAlongTicking = true
+      try {
+        const { value } = await AbsAudioPlayer.getCurrentTime()
+        const index = this.readAlongIndexAt(Number(value) || 0)
+        if (index !== this.readAlongCurrent) await this.readAlongShow(index)
+      } catch (error) {
+        console.error('[EpubReader] read-along tick failed', error)
+      } finally {
+        this.readAlongTicking = false
+      }
+    },
+    readAlongContentsFor(href) {
+      return this.rendition.getContents().find((c) => this.book.spine.get(c.sectionIndex)?.href === href) || null
+    },
+    async readAlongShow(index) {
+      this.readAlongEl?.classList.remove('readalong-active')
+      this.readAlongEl = null
+      this.readAlongCurrent = index
+      const item = this.readAlongItems[index]
+      if (!item) return
+
+      const following = Date.now() >= this.readAlongFollowPausedUntil
+      let contents = this.readAlongContentsFor(item.href)
+      if (!contents && following) {
+        // the sentence is in a chapter that isn't rendered: go there
+        await this.readAlongDisplay(`${item.href}#${item.id}`)
+        contents = this.readAlongContentsFor(item.href)
+      }
+      const el = contents?.document.getElementById(item.id)
+      if (!el) return
+      el.classList.add('readalong-active')
+      this.readAlongEl = el
+
+      if (following && !this.readAlongIsVisible(contents, el)) {
+        await this.readAlongDisplay(contents.cfiFromNode(el))
+      }
+    },
+    readAlongIsVisible(contents, el) {
+      const location = this.rendition.currentLocation()
+      if (!location?.start?.cfi || !location?.end?.cfi) return false
+      const cfi = contents.cfiFromNode(el)
+      const compare = new ePub.CFI()
+      return compare.compare(cfi, location.start.cfi) >= 0 && compare.compare(cfi, location.end.cfi) <= 0
+    },
+    async readAlongDisplay(target) {
+      this.readAlongNavigating = true
+      try {
+        await this.rendition.display(target)
+      } finally {
+        // relocated fires right after display; let it pass before listening again
+        setTimeout(() => (this.readAlongNavigating = false), 300)
+      }
+    },
+    readAlongSeekToElement(contents, target) {
+      if (!this.readAlongSessionMatches) return
+      const href = this.book.spine.get(contents.sectionIndex)?.href
+      for (let el = target; el && el.nodeType === 1; el = el.parentElement) {
+        const index = el.id ? this.readAlongIndexById?.get(`${href}#${el.id}`) : undefined
+        if (index !== undefined) {
+          this.readAlongFollowPausedUntil = 0
+          AbsAudioPlayer.seek({ value: this.readAlongItems[index].start })
+          return
+        }
+      }
     },
     applyTheme() {
       if (!this.rendition) return
@@ -432,6 +579,7 @@ export default {
     window.addEventListener('resize', this.screenOrientationChange)
   },
   beforeDestroy() {
+    clearInterval(this.readAlongTimer)
     this.book?.destroy()
 
     if (screen.orientation) {

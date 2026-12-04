@@ -71,6 +71,8 @@
             <span class="px-1 text-base">{{ $strings.LabelMissing }}</span>
           </ui-btn>
 
+          <readalong-item-panel v-if="!isLocal && !isPodcast && !isMissing" :library-item="libraryItem" @open="openReadAlong" @refresh="loadServerLibraryItem" />
+
           <div v-if="!isPodcast && progressPercent > 0" class="px-4 py-2 bg-primary text-sm font-semibold rounded-md text-fg mt-4 text-center">
             <p>{{ $strings.LabelYourProgress }}: {{ Math.round(progressPercent * 100) }}%</p>
             <p v-if="!useEBookProgress && !userIsFinished" class="text-fg-muted text-xs">{{ $getString('LabelTimeRemaining', [$elapsedPretty(userTimeRemaining)]) }}</p>
@@ -511,6 +513,11 @@ export default {
       } else {
         this.$store.commit('showReader', { libraryItem: this.libraryItem, keepProgress: true })
       }
+    },
+    /** Opens the read-along epub, starting this book's audio if something else (or nothing) is playing. */
+    openReadAlong(file) {
+      if (!this.isPlaying) this.play()
+      this.$store.commit('showReader', { libraryItem: this.libraryItem, keepProgress: false, fileId: file.ino, readAlong: true })
     },
     playAtTimestamp(seconds) {
       this.play(seconds)

@@ -159,6 +159,17 @@
       </div>
     </div>
 
+    <!-- Read-along settings -->
+    <p class="uppercase text-xs font-semibold text-fg-muted mb-2 mt-10">Read-along</p>
+    <div class="py-3 flex items-center">
+      <p class="pr-4 w-36">Read-along server</p>
+      <ui-text-input v-model="readAlongWorkerUrl" placeholder="http://192.168.2.115:8090" style="max-width: 220px" />
+    </div>
+    <div class="pb-3 flex items-center">
+      <ui-btn small :loading="readAlongTesting" @click="testReadAlongWorker">Save and test</ui-btn>
+      <p class="pl-4 text-sm" :class="readAlongStatus.ok ? 'text-success' : 'text-error'">{{ readAlongStatus.message }}</p>
+    </div>
+
     <!-- Android Auto settings -->
     <template v-if="!isiOS">
       <p class="uppercase text-xs font-semibold text-fg-muted mb-2 mt-10">{{ $strings.HeaderAndroidAutoSettings }}</p>
@@ -193,6 +204,9 @@ export default {
   mixins: [jumpLabelMixin],
   data() {
     return {
+      readAlongWorkerUrl: '',
+      readAlongTesting: false,
+      readAlongStatus: { ok: false, message: '' },
       loading: false,
       deviceData: null,
       showMoreMenuDialog: false,
@@ -454,6 +468,27 @@ export default {
     }
   },
   methods: {
+    async saveReadAlongWorkerUrl() {
+      this.readAlongWorkerUrl = (await this.$readAlong.setWorkerUrl(this.readAlongWorkerUrl)) || ''
+      this.readAlongStatus = { ok: false, message: '' }
+    },
+    async testReadAlongWorker() {
+      await this.saveReadAlongWorkerUrl()
+      if (!this.readAlongWorkerUrl) {
+        this.readAlongStatus = { ok: true, message: 'Read-along turned off' }
+        return
+      }
+      this.readAlongTesting = true
+      try {
+        // /jobs needs a valid token, so this checks the address and the login together
+        await this.$readAlong.request('GET', '/jobs?itemId=none')
+        this.readAlongStatus = { ok: true, message: 'Connected' }
+      } catch (error) {
+        this.readAlongStatus = { ok: false, message: error.message }
+      } finally {
+        this.readAlongTesting = false
+      }
+    },
     sleepTimerLengthModalSelection(value) {
       this.settings.sleepTimerLength = value
       this.saveSettings()
@@ -674,6 +709,7 @@ export default {
     },
     async init() {
       this.loading = true
+      this.readAlongWorkerUrl = (await this.$readAlong.getWorkerUrl()) || ''
       this.theme = (await this.$localStore.getTheme()) || 'dark'
       this.deviceData = await this.$db.getDeviceData()
       this.$store.commit('setDeviceData', this.deviceData)
