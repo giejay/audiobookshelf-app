@@ -29,11 +29,18 @@ $password = [Convert]::ToBase64String($bytes) -replace '[+/=]', 'x'
 if ($LASTEXITCODE -ne 0) { throw "keytool failed" }
 Set-Content -Path (Join-Path $OutDir "password.txt") -Value $password -NoNewline -Encoding ascii
 
-[Convert]::ToBase64String([IO.File]::ReadAllBytes($keystore)) | gh secret set RELEASE_KEYSTORE_BASE64 --repo $Repo
-$password | gh secret set RELEASE_KEYSTORE_PASSWORD --repo $Repo
-$password | gh secret set RELEASE_KEY_PASSWORD --repo $Repo
-$Alias | gh secret set RELEASE_KEY_ALIAS --repo $Repo
-if ($LASTEXITCODE -ne 0) { throw "setting the secrets failed" }
+# --body, not a pipe: Windows PowerShell adds CRLF to piped text, which ends
+# up in the secret and breaks base64 -d and the passwords
+$secrets = [ordered]@{
+  RELEASE_KEYSTORE_BASE64   = [Convert]::ToBase64String([IO.File]::ReadAllBytes($keystore))
+  RELEASE_KEYSTORE_PASSWORD = $password
+  RELEASE_KEY_PASSWORD      = $password
+  RELEASE_KEY_ALIAS         = $Alias
+}
+foreach ($name in $secrets.Keys) {
+  gh secret set $name --repo $Repo --body $secrets[$name]
+  if ($LASTEXITCODE -ne 0) { throw "setting $name failed" }
+}
 
 "Keystore written to $keystore (password in password.txt next to it)"
 "Secrets set on $Repo; the next Build APK run makes a signed release APK"

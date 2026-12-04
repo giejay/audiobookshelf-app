@@ -49,7 +49,7 @@ jobs:
           mkdir -p apk
           if [ -n "$RELEASE_KEYSTORE_BASE64" ]; then
             export RELEASE_KEYSTORE_FILE="$RUNNER_TEMP/release.keystore"
-            echo "$RELEASE_KEYSTORE_BASE64" | base64 -d > "$RELEASE_KEYSTORE_FILE"
+            echo "$RELEASE_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 -d > "$RELEASE_KEYSTORE_FILE"
             ./android/gradlew assembleRelease -p android --no-daemon
             rm -f "$RELEASE_KEYSTORE_FILE"
             cp android/app/build/outputs/apk/release/app-release.apk apk/app.apk
