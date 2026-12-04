@@ -1,5 +1,5 @@
 <template>
-  <div v-if="show" :data-theme="ereaderTheme" class="group fixed top-0 left-0 right-0 layout-wrapper w-full z-40 pt-8 data-[theme=black]:bg-black data-[theme=black]:text-white data-[theme=dark]:bg-[#232323] data-[theme=dark]:text-white data-[theme=light]:bg-white data-[theme=light]:text-black" :class="{ 'reader-player-open': isPlayerOpen }">
+  <div v-if="show" :data-theme="ereaderTheme" class="group fixed top-0 left-0 right-0 layout-wrapper w-full z-40 pt-8 data-[theme=black]:bg-black data-[theme=black]:text-white data-[theme=dark]:bg-[#232323] data-[theme=dark]:text-white data-[theme=light]:bg-white data-[theme=light]:text-black" :class="{ 'reader-player-open': isPlayerOpen && !isEpub }">
     <!-- toolbar -->
     <div class="w-full px-2 fixed top-0 left-0 z-30 transition-transform bg-bg text-fg" :class="`${showingToolbar ? 'translate-y-0' : '-translate-y-36'} ${isIos ? 'pt-14 h-36' : 'pt-10 h-32'}`" :style="{ boxShadow: showingToolbar ? '0px 8px 8px #11111155' : '' }" @touchstart.stop @mousedown.stop @touchend.stop @mouseup.stop>
       <div class="flex items-center mb-2">
@@ -134,7 +134,11 @@ import { VolumeButtons } from '@capacitor-community/volume-buttons'
 import { KeepAwake } from '@capacitor-community/keep-awake'
 import { isReadAlongFile } from '@/plugins/readAlong'
 
-const DOUBLE_TAP_MS = 300
+// epub tap zones (KOReader style), as fractions of the screen
+const MENU_ZONE_TOP = 0.15
+const MENU_ZONE_BOTTOM = 0.88
+const PREV_ZONE_WIDTH = 1 / 3
+const LONG_PRESS_MS = 500
 
 export default {
   data() {
@@ -146,8 +150,7 @@ export default {
       touchstartTime: 0,
       touchIdentifier: null,
       touchendTarget: null,
-      lastTap: null,
-      singleTapTimer: null,
+      touchendPoint: null,
       showingToolbar: false,
       showTOCModal: false,
       showSettingsModal: false,
@@ -178,6 +181,12 @@ export default {
           this.unregisterListeners()
           this.$showHideStatusBar(true)
         }
+      }
+    },
+    hidesPlayer: {
+      immediate: true,
+      handler(val) {
+        this.$store.commit('setReaderHidesPlayer', val)
       }
     },
     isPlayerOpen(newVal, oldVal) {
@@ -345,6 +354,10 @@ export default {
     isPlayerOpen() {
       return this.$store.getters['getIsPlayerOpen']
     },
+    /** The epub reader keeps the audio player out of sight until its menu is open. */
+    hidesPlayer() {
+      return this.show && this.isEpub && !this.showingToolbar
+    },
     keepProgress() {
       return this.$store.state.ereaderKeepProgress
     },
@@ -411,11 +424,8 @@ export default {
       }
     },
     handleGesture() {
-      // Touch must be less than 1s. Must be > 60px drag and X distance > Y distance
+      // Swipes must be less than 1s. Must be > 60px drag and X distance > Y distance
       const touchTimeMs = Date.now() - this.touchstartTime
-      if (touchTimeMs >= 1000) {
-        return
-      }
 
       const touchDistanceX = Math.abs(this.touchendX - this.touchstartX)
       const touchDistanceY = Math.abs(this.touchendY - this.touchstartY)
@@ -423,11 +433,14 @@ export default {
       if (touchDistance < 30) {
         if (this.showSettingsModal) {
           this.showSettingsModal = false
-        } else if (this.readAlong) {
-          this.readAlongTap()
-        } else {
+        } else if (this.isEpub) {
+          this.epubTap(touchTimeMs)
+        } else if (touchTimeMs < 1000) {
           this.toggleToolbar()
         }
+        return
+      }
+      if (touchTimeMs >= 1000) {
         return
       }
 
@@ -445,25 +458,39 @@ export default {
       }
     },
     /**
-     * Touch screens don't send dblclick, so double taps are found here: a second
-     * tap close by within DOUBLE_TAP_MS plays from the sentence under it; a
-     * single tap still toggles the toolbar, just a moment later.
+     * Epub taps work like KOReader: the top and bottom strips open the menu
+     * (with the audio player), the left third goes back a page and the rest
+     * goes forward. Any tap closes an open menu. In read-along, a long press
+     * on a sentence plays the audio from there.
      */
-    readAlongTap() {
-      const now = Date.now()
-      const last = this.lastTap
-      const isDouble = last && now - last.time < DOUBLE_TAP_MS && Math.abs(this.touchendX - last.x) < 40 && Math.abs(this.touchendY - last.y) < 40
-      clearTimeout(this.singleTapTimer)
-      if (isDouble) {
-        this.lastTap = null
-        this.$refs.readerComponent?.readAlongDoubleTap?.(this.touchendTarget)
+    epubTap(touchTimeMs) {
+      if (touchTimeMs >= LONG_PRESS_MS) {
+        if (this.readAlong) this.$refs.readerComponent?.readAlongPlayFromTarget?.(this.touchendTarget)
         return
       }
-      this.lastTap = { time: now, x: this.touchendX, y: this.touchendY }
-      this.singleTapTimer = setTimeout(() => {
-        this.lastTap = null
-        this.toggleToolbar()
-      }, DOUBLE_TAP_MS)
+      if (this.showingToolbar) {
+        this.hideToolbar()
+        return
+      }
+      const { x, y } = this.touchendPoint || { x: window.innerWidth, y: window.innerHeight / 2 }
+      if (y < window.innerHeight * MENU_ZONE_TOP || y > window.innerHeight * MENU_ZONE_BOTTOM) {
+        this.showToolbar()
+      } else if (x < window.innerWidth * PREV_ZONE_WIDTH) {
+        this.prev()
+      } else {
+        this.next()
+      }
+    },
+    /** Where a touch is on the app's screen, also for touches inside the epub's iframe. */
+    viewportPoint(touch) {
+      const frame = touch.target?.ownerDocument?.defaultView?.frameElement
+      const offset = frame ? frame.getBoundingClientRect() : { left: 0, top: 0 }
+      return { x: touch.clientX + offset.left, y: touch.clientY + offset.top }
+    },
+    /** Touches on the audio player (shown with the menu) are the player's. */
+    isPlayerTouch(e) {
+      const target = e.changedTouches?.[0]?.target || e.target
+      return !!target?.closest?.('#streamContainer')
     },
     showToolbar() {
       this.showingToolbar = true
@@ -478,8 +505,9 @@ export default {
       else this.showToolbar()
     },
     touchstart(e) {
-      // Ignore rapid touch (but read-along needs quick second taps for double tap)
-      if (!this.readAlong && this.touchstartTime && Date.now() - this.touchstartTime < 250) {
+      if (this.isPlayerTouch(e)) return
+      // Ignore rapid touch
+      if (this.touchstartTime && Date.now() - this.touchstartTime < 250) {
         return
       }
 
@@ -489,13 +517,14 @@ export default {
       this.touchIdentifier = e.touches[0].identifier
     },
     touchend(e) {
-      if (this.touchIdentifier !== e.changedTouches[0].identifier) {
+      if (this.isPlayerTouch(e) || this.touchIdentifier !== e.changedTouches[0].identifier) {
         return
       }
 
       this.touchendX = e.changedTouches[0].screenX
       this.touchendY = e.changedTouches[0].screenY
       this.touchendTarget = e.changedTouches[0].target || e.target
+      this.touchendPoint = this.viewportPoint(e.changedTouches[0])
       this.handleGesture()
     },
     closeEvt() {
@@ -586,6 +615,7 @@ export default {
     }
   },
   beforeDestroy() {
+    this.$store.commit('setReaderHidesPlayer', false)
     this.unregisterListeners()
   }
 }

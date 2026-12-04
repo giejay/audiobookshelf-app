@@ -25,6 +25,8 @@ export const state = () => ({
   ereaderFileId: null,
   ereaderReadAlong: false,
   ereaderStartAudio: false,
+  // the epub reader keeps the audio player out of sight until its menu is open
+  readerHidesPlayer: false,
   showSideDrawer: false,
   isNetworkListenerInit: false,
   serverSettings: null,
@@ -209,6 +211,9 @@ export const mutations = {
   },
   setShowReader(state, val) {
     state.showReader = val
+  },
+  setReaderHidesPlayer(state, val) {
+    state.readerHidesPlayer = val
   },
   setShowSideDrawer(state, val) {
     state.showSideDrawer = val

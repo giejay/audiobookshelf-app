@@ -1,6 +1,6 @@
 <template>
   <!-- Main container - only shows when playback session exists, applies fullscreen/platform classes -->
-  <div v-if="playbackSession" id="streamContainer" class="fixed top-0 left-0 layout-wrapper right-0 z-50 pointer-events-none" :class="{ fullscreen: showFullscreen, 'ios-player': $platform === 'ios', 'web-player': $platform === 'web' }">
+  <div v-if="playbackSession" id="streamContainer" class="fixed top-0 left-0 layout-wrapper right-0 z-50 pointer-events-none" :class="{ fullscreen: showFullscreen, invisible: hiddenByReader, 'ios-player': $platform === 'ios', 'web-player': $platform === 'web' }">
     <!-- Fullscreen overlays: colored background and menu overlays -->
     <div v-if="showFullscreen" class="w-full h-full z-10 absolute top-0 left-0 pointer-events-auto" :style="{ backgroundColor: coverRgb }">
       <!-- Background gradient for player -->
@@ -203,6 +203,10 @@ export default {
     }
   },
   computed: {
+    /** The epub reader shows the player only while its menu is open. */
+    hiddenByReader() {
+      return this.$store.state.readerHidesPlayer && !this.showFullscreen
+    },
     theme() {
       return document.documentElement.dataset.theme || 'dark'
     },
@@ -697,7 +701,7 @@ export default {
       this.closePlayback()
     },
     touchstart(e) {
-      if (!e.changedTouches || this.$store.state.globals.isModalOpen) return
+      if (!e.changedTouches || this.$store.state.globals.isModalOpen || this.hiddenByReader) return
       const touchPosY = e.changedTouches[0].pageY
       // when minimized only listen to touchstart on the player
       if (!this.showFullscreen && touchPosY < window.innerHeight - 120) return

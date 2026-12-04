@@ -3,21 +3,21 @@
     <div id="viewer" class="h-full w-full"></div>
 
     <!-- read-along: paged away from the narration -->
-    <div v-if="readAlong && readAlongUserMoved && readAlongSessionMatches" class="fixed left-0 w-full flex justify-center z-10 px-4" :style="{ bottom: (isPlayerOpen ? 120 : 0) + 40 + 'px' }" @touchstart.stop @touchend.stop @mousedown.stop @mouseup.stop>
-      <div class="flex rounded-full shadow-lg overflow-hidden text-sm bg-primary text-fg border border-white/10">
-        <button type="button" class="flex items-center px-4 py-2" @click.stop="readAlongBackToAudio">
-          <span class="material-symbols text-lg mr-1">undo</span>
+    <div v-if="readAlong && readAlongUserMoved && readAlongSessionMatches" class="fixed left-0 bottom-9 w-full flex justify-center z-10 px-4 pointer-events-none" @touchstart.stop @touchend.stop @mousedown.stop @mouseup.stop>
+      <div class="flex rounded-full overflow-hidden text-xs bg-primary text-fg border border-white/10 pointer-events-auto">
+        <button type="button" class="flex items-center pl-3 pr-3 py-1.5" @click.stop="readAlongBackToAudio">
+          <span class="material-symbols text-base mr-1">undo</span>
           Back to audio
         </button>
         <div class="w-px bg-white/20" />
-        <button type="button" class="flex items-center px-4 py-2" @click.stop="readAlongListenFromHere">
-          <span class="material-symbols text-lg mr-1">headphones</span>
+        <button type="button" class="flex items-center pl-3 pr-3 py-1.5" @click.stop="readAlongListenFromHere">
+          <span class="material-symbols text-base mr-1">headphones</span>
           Listen here
         </button>
       </div>
     </div>
 
-    <div class="fixed left-0 h-8 w-full px-4 flex items-center" :class="isLightTheme ? 'bg-white text-black' : isDarkTheme ? 'bg-[#232323] text-white/80' : 'bg-black text-white/80'" :style="{ bottom: isPlayerOpen ? '120px' : '0px' }">
+    <div class="fixed left-0 bottom-0 h-8 w-full px-4 flex items-center" :class="isLightTheme ? 'bg-white text-black' : isDarkTheme ? 'bg-[#232323] text-white/80' : 'bg-black text-white/80'">
       <p v-if="totalLocations" class="text-xs text-slate-600">Location {{ currentLocationNum }} of {{ totalLocations }}</p>
       <div class="flex-grow" />
       <p class="text-xs">{{ progress }}%</p>
@@ -115,7 +115,8 @@ export default {
       return this.$store.getters['getIsPlayerOpen']
     },
     readerHeightOffset() {
-      return this.isPlayerOpen ? 204 : 104
+      // the audio player only shows over the page with the menu, so it takes no room
+      return 104
     },
     /** @returns {Array<ePub.NavItem>} */
     chapters() {
@@ -165,6 +166,8 @@ export default {
         a: {
           color: `${fontColor}!important`
         },
+        // a long press plays from a sentence, so it must not start a text selection
+        ...(this.readAlong ? { body: { '-webkit-user-select': 'none!important', 'user-select': 'none!important', '-webkit-touch-callout': 'none!important' } } : {}),
         // more specific than "*", so it wins over the theme background
         '.readalong-active': {
           'background-color': `${highlight}!important`,
@@ -197,16 +200,30 @@ export default {
       this.readAlongNoteUserAction()
       return this.rendition?.display(href)
     },
-    prev() {
+    async prev() {
       if (this.rendition) {
         this.readAlongNoteUserAction()
+        await this.afterSnap()
         this.rendition.prev()
       }
     },
-    next() {
+    async next() {
       if (this.rendition) {
         this.readAlongNoteUserAction()
+        await this.afterSnap()
         this.rendition.next()
+      }
+    },
+    /**
+     * At the end of every touch epubjs animates the page back into place (80 ms).
+     * A page turn from a tap must wait for that, or the animation undoes it.
+     */
+    async afterSnap() {
+      const snapper = this.rendition?.manager?.snapper
+      if (!snapper) return
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      for (let i = 0; snapper.snapping && i < 25; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 20))
       }
     },
     /**
@@ -565,13 +582,13 @@ export default {
       this.readAlongUserMoved = false
       if (this.readAlongCurrent >= 0) await this.readAlongShow(this.readAlongCurrent)
     },
-    /** A double tap on the page (from Reader): play from the sentence under the finger. */
-    readAlongDoubleTap(target) {
+    /** A long press on the page (from Reader): play from the sentence under the finger. */
+    readAlongPlayFromTarget(target) {
       const contents = this.rendition?.getContents().find((c) => c.document === target?.ownerDocument)
       if (contents) this.readAlongSeekToElement(contents, target)
     },
     initReadAlong() {
-      // double-click a sentence to play from there (touch double-taps come through readAlongDoubleTap)
+      // double-click a sentence to play from there (on touch screens: long press, via readAlongPlayFromTarget)
       this.rendition.hooks.content.register((contents) => {
         contents.document.addEventListener('dblclick', (event) => this.readAlongSeekToElement(contents, event.target))
       })
