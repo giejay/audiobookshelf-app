@@ -163,7 +163,7 @@
     <p class="uppercase text-xs font-semibold text-fg-muted mb-2 mt-10">Read-along</p>
     <div class="py-3 flex items-center">
       <p class="pr-4 w-36">Read-along server</p>
-      <ui-text-input v-model="readAlongWorkerUrl" placeholder="http://192.168.2.115:8090" style="max-width: 220px" />
+      <ui-text-input v-model="readAlongWorkerUrl" placeholder="http://192.168.1.10:8090" style="max-width: 220px" />
     </div>
     <div class="pb-3 flex items-center">
       <ui-btn small :loading="readAlongTesting" @click="testReadAlongWorker">Save and test</ui-btn>
