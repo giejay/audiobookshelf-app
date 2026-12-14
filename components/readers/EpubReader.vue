@@ -2,7 +2,7 @@
   <div id="epub-frame" class="w-full relative">
     <div id="viewer" class="h-full w-full"></div>
 
-    <!-- Active long-press selection overlay (avoids DOM mutation / native WebView callout conflicts) -->
+    <!-- Active long-press selection overlay & draggable handles -->
     <div v-if="selectionState" class="fixed inset-0 pointer-events-none z-40">
       <div
         v-for="(rect, idx) in selectionState.rects"
@@ -16,11 +16,53 @@
           backgroundColor: isLightTheme ? 'rgba(59, 130, 246, 0.28)' : 'rgba(250, 204, 21, 0.30)'
         }"
       />
+
+      <!-- Draggable start handle (left edge of first selected rect) -->
+      <div
+        v-if="selectionStartHandle"
+        class="fixed pointer-events-auto touch-none"
+        :style="selectionStartHandle.hitStyle"
+        @touchstart.stop.prevent="startHandleDrag('start', $event)"
+        @mousedown.stop.prevent="startHandleDrag('start', $event)"
+        @click.stop
+      >
+        <div
+          class="absolute"
+          :style="selectionStartHandle.barStyle"
+          :class="isLightTheme ? 'bg-blue-500' : 'bg-amber-400'"
+        />
+        <div
+          class="absolute shadow-md"
+          :style="selectionStartHandle.knobStyle"
+          :class="isLightTheme ? 'bg-blue-500' : 'bg-amber-400'"
+        />
+      </div>
+
+      <!-- Draggable end handle (right edge of last selected rect) -->
+      <div
+        v-if="selectionEndHandle"
+        class="fixed pointer-events-auto touch-none"
+        :style="selectionEndHandle.hitStyle"
+        @touchstart.stop.prevent="startHandleDrag('end', $event)"
+        @mousedown.stop.prevent="startHandleDrag('end', $event)"
+        @click.stop
+      >
+        <div
+          class="absolute"
+          :style="selectionEndHandle.barStyle"
+          :class="isLightTheme ? 'bg-blue-500' : 'bg-amber-400'"
+        />
+        <div
+          class="absolute shadow-md"
+          :style="selectionEndHandle.knobStyle"
+          :class="isLightTheme ? 'bg-blue-500' : 'bg-amber-400'"
+        />
+      </div>
     </div>
 
-    <!-- Floating long-press action popup -->
+    <!-- Floating long-press action popup (hidden while actively dragging a handle) -->
     <div
-      v-if="selectionState"
+      v-if="selectionState && !draggingHandle"
       class="fixed z-50 flex flex-col rounded-xl shadow-xl border overflow-hidden select-none"
       :class="isLightTheme ? 'bg-white text-black border-gray-300' : 'bg-[#2c2c2c] text-white border-white/15'"
       :style="selectionPopupStyle"
@@ -221,6 +263,8 @@ export default {
       // active long-press selection state & persisted per-book highlights
       selectionState: null,
       selectionMoreOpen: false,
+      draggingHandle: null,
+      dragAnchor: null,
       highlights: [],
       /** @type {ePub.Book} */
       book: null,
@@ -352,6 +396,65 @@ export default {
       const t = (this.selectionState?.text || '').trim()
       return Boolean(t && !/\s/.test(t))
     },
+    selectionStartHandle() {
+      const first = this.selectionState?.rects?.[0]
+      if (!first) return null
+      const hitW = 40
+      const hitH = first.height + 28
+      const x = first.left
+      const y = first.top
+      return {
+        hitStyle: {
+          left: `${Math.round(x - hitW + 10)}px`,
+          top: `${Math.round(y)}px`,
+          width: `${hitW}px`,
+          height: `${Math.round(hitH)}px`
+        },
+        barStyle: {
+          left: `${hitW - 11}px`,
+          top: '0px',
+          width: '2px',
+          height: `${Math.round(first.height)}px`
+        },
+        knobStyle: {
+          left: `${hitW - 24}px`,
+          top: `${Math.round(first.height - 2)}px`,
+          width: '15px',
+          height: '15px',
+          borderRadius: '50% 0 50% 50%'
+        }
+      }
+    },
+    selectionEndHandle() {
+      const rects = this.selectionState?.rects
+      const last = rects?.[rects.length - 1]
+      if (!last) return null
+      const hitW = 40
+      const hitH = last.height + 28
+      const x = last.left + last.width
+      const y = last.top
+      return {
+        hitStyle: {
+          left: `${Math.round(x - 10)}px`,
+          top: `${Math.round(y)}px`,
+          width: `${hitW}px`,
+          height: `${Math.round(hitH)}px`
+        },
+        barStyle: {
+          left: '9px',
+          top: '0px',
+          width: '2px',
+          height: `${Math.round(last.height)}px`
+        },
+        knobStyle: {
+          left: '9px',
+          top: `${Math.round(last.height - 2)}px`,
+          width: '15px',
+          height: '15px',
+          borderRadius: '0 50% 50% 50%'
+        }
+      }
+    },
     selectionPopupStyle() {
       if (!this.selectionState?.anchor) return {}
       const { top, bottom, centerX } = this.selectionState.anchor
@@ -360,7 +463,7 @@ export default {
       const maxWidth = window.innerWidth - margin * 2
       const half = Math.min(165, maxWidth / 2)
       const placeAbove = top > popupHeight + 56
-      const y = placeAbove ? Math.max(margin, top - popupHeight - 8) : Math.min(window.innerHeight - popupHeight - 40, bottom + 8)
+      const y = placeAbove ? Math.max(margin, top - popupHeight - 10) : Math.min(window.innerHeight - popupHeight - 40, bottom + 24)
       const x = Math.min(window.innerWidth - margin - half, Math.max(margin + half, centerX))
       return {
         top: `${Math.round(y)}px`,
@@ -865,20 +968,121 @@ export default {
       const canExpandSentence = !isSentence && !!sentenceInfo.range && sentenceInfo.text.length > activeText.length
 
       this.selectionMoreOpen = false
+      this.applySelectionRange(contents, activeRange, target, { existingHighlight, forceNoExpand: isSentence })
+      return true
+    },
+    /** Recomputes all derived selection metadata (rects, CFI, sentences, X-Ray match) for `range`. */
+    applySelectionRange(contents, range, fallbackTarget = null, { existingHighlight = undefined, forceNoExpand = false } = {}) {
+      const text = range.toString().trim()
+      if (!text) return false
+      const cfiRange = this.safeCfiFromRange(contents, range)
+      const hl = existingHighlight !== undefined ? existingHighlight : cfiRange ? this.findOverlappingHighlight(cfiRange) : null
+      const startSentence = this.findSentenceForRange(contents, range, fallbackTarget)
+      const endSentence = this.findSentenceForNode(contents, range.endContainer)
+      const canExpandSentence = !forceNoExpand && !!startSentence.range && startSentence.text.length > text.length
+
       this.selectionState = {
         contents,
-        range: activeRange,
-        sentenceRange: sentenceInfo.range,
-        sentenceIndex: sentenceInfo.readAlongIndex,
-        sentenceId: sentenceInfo.sentenceId,
-        text: activeText,
-        cfiRange: activeCfi,
-        highlightId: existingHighlight?.id || null,
-        xrayEntity: this.findMatchingXrayEntity(activeText),
+        range,
+        sentenceRange: startSentence.range,
+        sentenceIndex: startSentence.readAlongIndex,
+        sentenceId: startSentence.sentenceId,
+        endSentenceId: endSentence?.sentenceId || startSentence.sentenceId,
+        text,
+        cfiRange,
+        highlightId: hl?.id || null,
+        xrayEntity: this.findMatchingXrayEntity(text),
         canExpandSentence,
-        ...this.measureRange(contents, activeRange)
+        ...this.measureRange(contents, range)
       }
       return true
+    },
+    findSentenceForNode(contents, node) {
+      const href = this.book?.spine?.get(contents.sectionIndex)?.href
+      const startEl = node?.nodeType === 1 ? node : node?.parentElement
+      for (let el = startEl; el && el.nodeType === 1; el = el.parentElement) {
+        const index = el.id ? this.readAlongIndexById?.get(`${href}#${el.id}`) : undefined
+        if (index !== undefined) {
+          return { readAlongIndex: index, sentenceId: `${href}#${el.id}` }
+        }
+      }
+      return null
+    },
+    startHandleDrag(side, event) {
+      const s = this.selectionState
+      if (!s?.range || !s?.contents) return
+      this.draggingHandle = side
+      this.selectionMoreOpen = false
+      // Anchor the opposite boundary while the user drags this handle
+      this.dragAnchor =
+        side === 'start'
+          ? { container: s.range.endContainer, offset: s.range.endOffset }
+          : { container: s.range.startContainer, offset: s.range.startOffset }
+
+      window.addEventListener('touchmove', this.onHandleDragMove, { passive: false })
+      window.addEventListener('touchend', this.onHandleDragEnd)
+      window.addEventListener('touchcancel', this.onHandleDragEnd)
+      window.addEventListener('mousemove', this.onHandleDragMove)
+      window.addEventListener('mouseup', this.onHandleDragEnd)
+    },
+    onHandleDragMove(event) {
+      if (!this.draggingHandle || !this.selectionState?.contents || !this.dragAnchor) return
+      if (event.cancelable) event.preventDefault()
+
+      const pt = event.touches?.[0] || event.changedTouches?.[0] || event
+      if (pt.clientX === undefined || pt.clientY === undefined) return
+
+      const contents = this.selectionState.contents
+      const doc = contents.document
+      const frame = contents.window?.frameElement
+      const offset = frame ? frame.getBoundingClientRect() : { left: 0, top: 0 }
+
+      // Aim slightly above the teardrop knob so the finger doesn't hide the line being selected
+      const iframeX = pt.clientX - offset.left
+      const iframeY = pt.clientY - 18 - offset.top
+      const wordRange = this.wordRangeAtPoint(doc, { x: iframeX, y: iframeY }, null)
+      if (!wordRange) return
+
+      try {
+        const anchorRange = doc.createRange()
+        anchorRange.setStart(this.dragAnchor.container, this.dragAnchor.offset)
+        anchorRange.collapse(true)
+
+        const nextRange = doc.createRange()
+        // anchorRange is collapsed (start === end), so START_TO_START compares word.start vs anchor
+        // and END_TO_END compares word.end vs anchor
+        const cmpStart = wordRange.compareBoundaryPoints(Range.START_TO_START, anchorRange)
+        const cmpEnd = wordRange.compareBoundaryPoints(Range.END_TO_END, anchorRange)
+
+        if (cmpEnd <= 0) {
+          // Dragged word is before (or ends at) anchor -> expand backward to start of word
+          nextRange.setStart(wordRange.startContainer, wordRange.startOffset)
+          nextRange.setEnd(this.dragAnchor.container, this.dragAnchor.offset)
+        } else if (cmpStart >= 0) {
+          // Dragged word is after (or starts at) anchor -> expand forward to end of word
+          nextRange.setStart(this.dragAnchor.container, this.dragAnchor.offset)
+          nextRange.setEnd(wordRange.endContainer, wordRange.endOffset)
+        } else {
+          // Dragged onto the word containing the anchor -> select that word
+          nextRange.setStart(wordRange.startContainer, wordRange.startOffset)
+          nextRange.setEnd(wordRange.endContainer, wordRange.endOffset)
+        }
+
+        if (nextRange.toString().trim()) {
+          this.applySelectionRange(contents, nextRange)
+        }
+      } catch {
+        // ignore transient boundary errors when finger moves outside text flow
+      }
+    },
+    onHandleDragEnd() {
+      this.draggingHandle = null
+      this.dragAnchor = null
+      window.removeEventListener('touchmove', this.onHandleDragMove)
+      window.removeEventListener('touchend', this.onHandleDragEnd)
+      window.removeEventListener('touchcancel', this.onHandleDragEnd)
+      window.removeEventListener('mousemove', this.onHandleDragMove)
+      window.removeEventListener('mouseup', this.onHandleDragEnd)
     },
     findMatchingXrayEntity(selectedText) {
       if (!this.xrayEntries?.length || !selectedText) return null
@@ -923,13 +1127,16 @@ export default {
         autoRun: Boolean(autoRun),
         selection: {
           text: s.text,
-          sentenceId: s.sentenceId || null
+          sentenceId: s.sentenceId || null,
+          startSentenceId: s.sentenceId || null,
+          endSentenceId: s.endSentenceId || s.sentenceId || null
         }
       }
       this.clearSelection()
       this.$emit('open-ask', payload)
     },
     clearSelection() {
+      this.onHandleDragEnd()
       this.selectionMoreOpen = false
       if (this.selectionState) this.selectionState = null
     },
@@ -964,20 +1171,8 @@ export default {
     selectionExpandToSentence() {
       const s = this.selectionState
       if (!s?.sentenceRange) return
-      const text = s.sentenceRange.toString().trim()
-      if (!text) return
-      const cfiRange = this.safeCfiFromRange(s.contents, s.sentenceRange)
-      const existingHighlight = cfiRange ? this.findOverlappingHighlight(cfiRange) : null
       this.selectionMoreOpen = false
-      this.selectionState = {
-        ...s,
-        range: s.sentenceRange,
-        text,
-        cfiRange,
-        highlightId: existingHighlight?.id || null,
-        canExpandSentence: false,
-        ...this.measureRange(s.contents, s.sentenceRange)
-      }
+      this.applySelectionRange(s.contents, s.sentenceRange, null, { forceNoExpand: true })
     },
     async selectionCopy() {
       const text = this.selectionState?.text
@@ -1399,6 +1594,7 @@ export default {
     window.addEventListener('resize', this.screenOrientationChange)
   },
   beforeDestroy() {
+    this.onHandleDragEnd()
     clearInterval(this.readAlongTimer)
     this.book?.destroy()
 
