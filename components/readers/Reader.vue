@@ -14,6 +14,9 @@
         <button v-if="readAlong" type="button" class="inline-flex mx-2" @click.stop="clickListenBtn">
           <span class="material-symbols text-2xl text-fg">headphones</span>
         </button>
+        <button v-if="canShowLectern" type="button" class="inline-flex mx-2" @click.stop="clickLecternBtn">
+          <span class="material-symbols text-2xl text-amber-400">auto_awesome</span>
+        </button>
         <button v-if="isComic || isEpub" type="button" class="inline-flex mx-2" @click.stop="clickTOCBtn">
           <span class="material-symbols text-2xl text-fg">format_list_bulleted</span>
         </button>
@@ -29,7 +32,25 @@
     </div>
 
     <!-- ereader -->
-    <component v-if="readerComponentName" ref="readerComponent" :is="readerComponentName" :url="ebookUrl" :library-item="selectedLibraryItem" :is-local="isLocal" :keep-progress="keepProgress" :read-along="readAlong" :start-audio="readAlongStartAudio" :showing-toolbar="showingToolbar" @read-along-return="readAlongReturnTime = $event" @touchstart="touchstart" @touchend="touchend" @loaded="readerLoaded" @hook:mounted="readerMounted" />
+    <component v-if="readerComponentName" ref="readerComponent" :is="readerComponentName" :url="ebookUrl" :library-item="selectedLibraryItem" :is-local="isLocal" :keep-progress="keepProgress" :read-along="readAlong" :start-audio="readAlongStartAudio" :showing-toolbar="showingToolbar" :xray-entries="xrayEntries" :ai-ask-enabled="aiAskEnabled" @read-along-return="readAlongReturnTime = $event" @open-xray="openXrayEntity" @open-ask="openAskSelection" @touchstart="touchstart" @touchmove="touchmove" @touchcancel="touchcancel" @touchend="touchend" @loaded="readerLoaded" @hook:mounted="readerMounted" />
+
+    <!-- Auto-recap banner when returning to a book after N days -->
+    <lectern-recap-banner :visible="showRecapBanner && !showingToolbar && !showLecternModal" :days-ago="recapBannerDays" :theme="ereaderTheme" @open="openRecapFromBanner" @dismiss="dismissRecapBanner" />
+
+    <!-- Lectern AI companion bottom sheet (Recap, X-Ray, Ask) -->
+    <lectern-companion-sheet
+      v-model="showLecternModal"
+      :item-id="lecternItemId"
+      :title="title"
+      :position="lecternPosition"
+      :last-read-at="lecternLastReadAt"
+      :progress="lecternProgress"
+      :theme="ereaderTheme"
+      :initial-tab="lecternInitialTab"
+      :focus-entity-id="lecternFocusEntityId"
+      :ask-context="lecternAskContext"
+      @xray-loaded="onXrayLoaded"
+    />
 
     <!-- table of contents modal -->
     <modals-fullscreen-modal v-model="showTOCModal" :theme="ereaderTheme">
@@ -134,6 +155,7 @@
 
 <script>
 import { Capacitor } from '@capacitor/core'
+import { Haptics, ImpactStyle } from '@capacitor/haptics'
 import { VolumeButtons } from '@capacitor-community/volume-buttons'
 import { KeepAwake } from '@capacitor-community/keep-awake'
 import { isReadAlongFile } from '@/plugins/readAlong'
@@ -153,13 +175,30 @@ export default {
       touchendY: 0,
       touchstartTime: 0,
       touchIdentifier: null,
+      touchstartTarget: null,
+      touchstartClientPoint: null,
       touchendTarget: null,
       touchendPoint: null,
+      touchendClientPoint: null,
+      longPressTimer: null,
+      longPressFired: false,
       // read-along: audio time from before paging, offered as "go back" in the menu
       readAlongReturnTime: null,
       showingToolbar: false,
       showTOCModal: false,
       showSettingsModal: false,
+      hasLecternWorker: false,
+      aiAskEnabled: false,
+      showLecternModal: false,
+      lecternInitialTab: 'recap',
+      lecternFocusEntityId: null,
+      lecternAskContext: null,
+      lecternPosition: null,
+      lecternLastReadAt: null,
+      lecternProgress: null,
+      xrayEntries: [],
+      showRecapBanner: false,
+      recapBannerDays: 0,
       comicHasMetadata: false,
       chapters: [],
       isInittingWatchVolume: false,
@@ -180,10 +219,14 @@ export default {
     show: {
       handler(newVal) {
         this.readAlongReturnTime = null
+        this.showRecapBanner = false
+        this.showLecternModal = false
+        this.xrayEntries = []
         if (newVal) {
           this.comicHasMetadata = false
           this.registerListeners()
           this.hideToolbar()
+          this.initLecternForBook()
         } else {
           this.unregisterListeners()
           this.$showHideStatusBar(true)
@@ -376,6 +419,17 @@ export default {
     },
     ebookFileId() {
       return this.$store.state.ereaderFileId
+    },
+    lecternItemId() {
+      if (!this.selectedLibraryItem) return null
+      if (!this.isLocal) return this.selectedLibraryItem.id
+      if (this.selectedLibraryItem.serverAddress === this.$store.getters['user/getServerAddress']) {
+        return this.selectedLibraryItem.libraryItemId || null
+      }
+      return null
+    },
+    canShowLectern() {
+      return this.isEpub && this.hasLecternWorker && !!this.lecternItemId
     }
   },
   methods: {
@@ -424,6 +478,84 @@ export default {
       this.hideToolbar()
       this.showSettingsModal = true
     },
+    async initLecternForBook() {
+      this.hasLecternWorker = Boolean(await this.$readAlong.getWorkerUrl())
+      if (!this.hasLecternWorker || !this.isEpub || !this.lecternItemId) return
+
+      const progress = this.$store.getters['user/getUserMediaProgress'](this.lecternItemId)
+      const lastUpdate = Number(progress?.lastUpdate) || 0
+      const frac = Number(progress?.ebookProgress || progress?.progress) || 0
+      this.lecternLastReadAt = lastUpdate || null
+      this.lecternProgress = frac || null
+
+      const status = await this.$readAlong.getAiStatus()
+      this.aiAskEnabled = Boolean(status?.features?.ask)
+      // Silently load already-cached X-Ray entries (0 LLM tokens) for long-press lookup
+      if (status?.features?.xray) {
+        const pos = { fraction: frac || 0 }
+        if (progress?.ebookLocation && String(progress.ebookLocation).startsWith('epubcfi')) pos.cfi = progress.ebookLocation
+        if (Number(progress?.currentTime) > 0) pos.time = Number(progress.currentTime)
+        this.$readAlong
+          .xray(this.lecternItemId, { pos, cachedOnly: true })
+          .then((res) => {
+            if (res?.status === 'ready') this.onXrayLoaded(res)
+          })
+          .catch(() => {})
+      }
+
+      const minDays = status?.recapAfterDays ?? 3
+      if (!status?.features?.recap || minDays <= 0 || !lastUpdate || frac < 0.01 || frac > 0.99) return
+
+      const daysAgo = Math.floor((Date.now() - lastUpdate) / 86_400_000)
+      if (daysAgo < minDays) return
+
+      const promptKey = `lecternRecapPrompted-${this.lecternItemId}`
+      const today = new Date().toISOString().slice(0, 10)
+      if (localStorage.getItem(promptKey) === today) return
+
+      this.recapBannerDays = daysAgo
+      this.showRecapBanner = true
+    },
+    onXrayLoaded(res) {
+      this.xrayEntries = [...(res?.people || []), ...(res?.places || []), ...(res?.terms || [])]
+    },
+    async clickLecternBtn() {
+      this.hideToolbar()
+      this.showRecapBanner = false
+      this.lecternInitialTab = 'recap'
+      this.lecternFocusEntityId = null
+      this.lecternAskContext = null
+      this.lecternPosition = (await this.$refs.readerComponent?.getCurrentPosition?.()) || { fraction: this.lecternProgress || 0 }
+      this.showLecternModal = true
+    },
+    async openXrayEntity(entity) {
+      this.hideToolbar()
+      this.showRecapBanner = false
+      this.lecternInitialTab = 'xray'
+      this.lecternFocusEntityId = entity?.id || null
+      this.lecternAskContext = null
+      this.lecternPosition = (await this.$refs.readerComponent?.getCurrentPosition?.()) || { fraction: this.lecternProgress || 0 }
+      this.showLecternModal = true
+    },
+    async openAskSelection(askContext) {
+      this.hideToolbar()
+      this.showRecapBanner = false
+      this.lecternInitialTab = 'ask'
+      this.lecternFocusEntityId = null
+      this.lecternAskContext = askContext
+      this.lecternPosition = (await this.$refs.readerComponent?.getCurrentPosition?.()) || { fraction: this.lecternProgress || 0 }
+      this.showLecternModal = true
+    },
+    openRecapFromBanner() {
+      this.dismissRecapBanner()
+      this.clickLecternBtn()
+    },
+    dismissRecapBanner() {
+      this.showRecapBanner = false
+      if (this.lecternItemId) {
+        localStorage.setItem(`lecternRecapPrompted-${this.lecternItemId}`, new Date().toISOString().slice(0, 10))
+      }
+    },
     next() {
       if (this.$refs.readerComponent && this.$refs.readerComponent.next) {
         this.$refs.readerComponent.next()
@@ -471,12 +603,16 @@ export default {
     /**
      * Epub taps work like KOReader: the top and bottom strips open the menu
      * (with the audio player), the left third goes back a page and the rest
-     * goes forward. Any tap closes an open menu. In read-along, a long press
-     * on a sentence plays the audio from there.
+     * goes forward. Any tap closes an open menu or selection popup. A long
+     * press opens the selection popup (Play from here, Copy, Highlight).
      */
     epubTap(touchTimeMs) {
+      if (this.$refs.readerComponent?.hasActiveSelection?.()) {
+        this.$refs.readerComponent.clearSelection()
+        return
+      }
       if (touchTimeMs >= LONG_PRESS_MS) {
-        if (this.readAlong) this.$refs.readerComponent?.readAlongPlayFromTarget?.(this.touchendTarget)
+        this.$refs.readerComponent?.openSelectionAt?.(this.touchendTarget, this.touchendClientPoint)
         return
       }
       if (this.showingToolbar) {
@@ -504,6 +640,7 @@ export default {
       return !!target?.closest?.('#streamContainer')
     },
     showToolbar() {
+      this.$refs.readerComponent?.clearSelection?.()
       this.showingToolbar = true
       this.$showHideStatusBar(true)
     },
@@ -515,6 +652,12 @@ export default {
       if (this.showingToolbar) this.hideToolbar()
       else this.showToolbar()
     },
+    cancelLongPress() {
+      if (this.longPressTimer) {
+        clearTimeout(this.longPressTimer)
+        this.longPressTimer = null
+      }
+    },
     touchstart(e) {
       if (this.isPlayerTouch(e)) return
       // Ignore rapid touch
@@ -522,20 +665,61 @@ export default {
         return
       }
 
-      this.touchstartX = e.touches[0].screenX
-      this.touchstartY = e.touches[0].screenY
+      this.cancelLongPress()
+      this.longPressFired = false
+
+      const touch = e.touches[0]
+      this.touchstartX = touch.screenX
+      this.touchstartY = touch.screenY
       this.touchstartTime = Date.now()
-      this.touchIdentifier = e.touches[0].identifier
+      this.touchIdentifier = touch.identifier
+      this.touchstartTarget = touch.target || e.target
+      this.touchstartClientPoint = { x: touch.clientX, y: touch.clientY }
+
+      if (this.isEpub && !this.showingToolbar && !this.showSettingsModal && !this.showTOCModal) {
+        const target = this.touchstartTarget
+        const clientPoint = this.touchstartClientPoint
+        this.longPressTimer = setTimeout(() => {
+          this.longPressTimer = null
+          const opened = this.$refs.readerComponent?.openSelectionAt?.(target, clientPoint)
+          if (opened) {
+            this.longPressFired = true
+            Haptics.impact({ style: ImpactStyle.Light }).catch(() => {})
+          }
+        }, LONG_PRESS_MS)
+      }
+    },
+    touchmove(e) {
+      if (!this.longPressTimer) return
+      const touch = Array.from(e.touches || []).find((t) => t.identifier === this.touchIdentifier)
+      if (!touch) return
+      const dx = touch.screenX - this.touchstartX
+      const dy = touch.screenY - this.touchstartY
+      if (dx * dx + dy * dy > 400) {
+        this.cancelLongPress()
+      }
+    },
+    touchcancel() {
+      this.cancelLongPress()
+      this.longPressFired = false
     },
     touchend(e) {
       if (this.isPlayerTouch(e) || this.touchIdentifier !== e.changedTouches[0].identifier) {
         return
       }
 
-      this.touchendX = e.changedTouches[0].screenX
-      this.touchendY = e.changedTouches[0].screenY
-      this.touchendTarget = e.changedTouches[0].target || e.target
-      this.touchendPoint = this.viewportPoint(e.changedTouches[0])
+      this.cancelLongPress()
+      if (this.longPressFired) {
+        this.longPressFired = false
+        return
+      }
+
+      const touch = e.changedTouches[0]
+      this.touchendX = touch.screenX
+      this.touchendY = touch.screenY
+      this.touchendTarget = touch.target || e.target
+      this.touchendPoint = this.viewportPoint(touch)
+      this.touchendClientPoint = { x: touch.clientX, y: touch.clientY }
       this.handleGesture()
     },
     closeEvt() {
@@ -594,13 +778,18 @@ export default {
     registerListeners() {
       this.$eventBus.$on('close-ebook', this.closeEvt)
       document.body.addEventListener('touchstart', this.touchstart)
+      document.body.addEventListener('touchmove', this.touchmove)
+      document.body.addEventListener('touchcancel', this.touchcancel)
       document.body.addEventListener('touchend', this.touchend)
       this.initWatchVolume()
       this.initKeepScreenAwake()
     },
     unregisterListeners() {
-      this.$eventBus.$on('close-ebook', this.closeEvt)
+      this.cancelLongPress()
+      this.$eventBus.$off('close-ebook', this.closeEvt)
       document.body.removeEventListener('touchstart', this.touchstart)
+      document.body.removeEventListener('touchmove', this.touchmove)
+      document.body.removeEventListener('touchcancel', this.touchcancel)
       document.body.removeEventListener('touchend', this.touchend)
       VolumeButtons.clearWatch().catch((error) => {
         console.error('Failed to clear volume watch', error)

@@ -18,6 +18,8 @@ export function isReadAlongFile(file) {
 export default function ({ store, $nativeHttp }, inject) {
   let workerUrl = null
   let loaded = false
+  let aiStatusCache = null
+  let aiStatusFetchedAt = 0
 
   const readAlong = {
     async getWorkerUrl() {
@@ -32,6 +34,8 @@ export default function ({ store, $nativeHttp }, inject) {
     async setWorkerUrl(url) {
       workerUrl = (url || '').trim().replace(/\/+$/, '') || null
       loaded = true
+      aiStatusCache = null
+      aiStatusFetchedAt = 0
       if (workerUrl) await Preferences.set({ key: WORKER_URL_KEY, value: workerUrl })
       else await Preferences.remove({ key: WORKER_URL_KEY })
       return workerUrl
@@ -58,10 +62,12 @@ export default function ({ store, $nativeHttp }, inject) {
       return hasEpub && (media.tracks?.length || media.numTracks || media.audioFiles?.length) > 0
     },
 
-    async request(method, path, data, retried = false) {
+    async request(method, path, data, opts = false) {
+      const retried = typeof opts === 'boolean' ? opts : Boolean(opts?.retried)
+      const extraHeaders = typeof opts === 'object' && opts?.headers ? opts.headers : {}
       const base = await this.getWorkerUrl()
       if (!base) throw new Error('No read-along server set (Settings)')
-      const headers = { Authorization: `Bearer ${store.getters['user/getToken']}` }
+      const headers = { Authorization: `Bearer ${store.getters['user/getToken']}`, ...extraHeaders }
       if (data) headers['Content-Type'] = 'application/json'
 
       let res
@@ -75,11 +81,13 @@ export default function ({ store, $nativeHttp }, inject) {
         // The access token may have expired. Any Audiobookshelf call refreshes
         // it through the app's usual logic; then try once more.
         await $nativeHttp.get('/api/me').catch(() => {})
-        return this.request(method, path, data, true)
+        return this.request(method, path, data, { headers: extraHeaders, retried: true })
       }
       if (res.status >= 400) {
         const body = typeof res.data === 'string' ? safeJson(res.data) : res.data
-        throw new Error(body?.error || `Read-along server returned ${res.status}`)
+        const err = new Error(body?.error || `Read-along server returned ${res.status}`)
+        err.status = res.status
+        throw err
       }
       return typeof res.data === 'string' ? safeJson(res.data) : res.data
     },
@@ -99,6 +107,83 @@ export default function ({ store, $nativeHttp }, inject) {
     },
     cancelJob(jobId) {
       return this.request('DELETE', `/jobs/${encodeURIComponent(jobId)}`)
+    },
+    aiStatus() {
+      return this.request('GET', '/ai/status')
+    },
+    /** Cached AI status (60 s TTL); returns null if no sidecar URL is configured. */
+    async getAiStatus(force = false) {
+      const base = await this.getWorkerUrl()
+      if (!base) return null
+      if (!force && aiStatusCache && Date.now() - aiStatusFetchedAt < 60_000) {
+        return aiStatusCache
+      }
+      try {
+        aiStatusCache = await this.aiStatus()
+        aiStatusFetchedAt = Date.now()
+        return aiStatusCache
+      } catch {
+        return aiStatusCache
+      }
+    },
+    recap(itemId, { pos, length = 'short', format = 'text', prepare = 'async', lang } = {}) {
+      const params = new URLSearchParams()
+      if (pos) {
+        if (typeof pos === 'string') {
+          params.set('pos', pos)
+        } else {
+          if (pos.sentence) params.set('sentence', pos.sentence)
+          if (pos.cfi) params.set('cfi', pos.cfi)
+          if (Number.isFinite(pos.time)) params.set('time', String(pos.time))
+          if (Number.isFinite(pos.fraction)) params.set('fraction', String(pos.fraction))
+        }
+      }
+      if (length) params.set('length', length)
+      if (format) params.set('format', format)
+      if (prepare) params.set('prepare', prepare)
+      const uiLang = lang || (typeof document !== 'undefined' && document.documentElement.lang) || (typeof navigator !== 'undefined' && navigator.language) || 'en'
+      if (uiLang) params.set('lang', uiLang)
+      return this.request('GET', `/items/${encodeURIComponent(itemId)}/recap?${params.toString()}`, undefined, {
+        headers: { 'Accept-Language': uiLang }
+      })
+    },
+    xray(itemId, { pos, prepare = 'async', cachedOnly = false, lang } = {}) {
+      const params = new URLSearchParams()
+      if (pos) {
+        if (typeof pos === 'string') {
+          params.set('pos', pos)
+        } else {
+          if (pos.sentence) params.set('sentence', pos.sentence)
+          if (pos.cfi) params.set('cfi', pos.cfi)
+          if (Number.isFinite(pos.time)) params.set('time', String(pos.time))
+          if (Number.isFinite(pos.fraction)) params.set('fraction', String(pos.fraction))
+        }
+      }
+      if (prepare) params.set('prepare', prepare)
+      if (cachedOnly) params.set('cachedOnly', 'true')
+      const uiLang = lang || (typeof document !== 'undefined' && document.documentElement.lang) || (typeof navigator !== 'undefined' && navigator.language) || 'en'
+      if (uiLang) params.set('lang', uiLang)
+      return this.request('GET', `/items/${encodeURIComponent(itemId)}/xray?${params.toString()}`, undefined, {
+        headers: { 'Accept-Language': uiLang }
+      })
+    },
+    recommend({ prompt = '', chips = [], limit = 6, libraryId = null, lang } = {}) {
+      const uiLang = lang || (typeof document !== 'undefined' && document.documentElement.lang) || (typeof navigator !== 'undefined' && navigator.language) || 'en'
+      return this.request(
+        'POST',
+        '/recommend',
+        { prompt, chips, limit, libraryId, lang: uiLang },
+        { headers: { 'Accept-Language': uiLang } }
+      )
+    },
+    ask(itemId, { pos, selection = null, question = '', mode = 'free', format = 'text', history = [], lang } = {}) {
+      const uiLang = lang || (typeof document !== 'undefined' && document.documentElement.lang) || (typeof navigator !== 'undefined' && navigator.language) || 'en'
+      return this.request(
+        'POST',
+        `/items/${encodeURIComponent(itemId)}/ask`,
+        { pos, selection, question, mode, format, history, lang: uiLang },
+        { headers: { 'Accept-Language': uiLang } }
+      )
     }
   }
 

@@ -11,6 +11,11 @@
         <span class="material-symbols text-5xl" :class="{ 'text-black text-opacity-75': coverBgIsLight && theme !== 'black' }" @click="collapseFullscreen">keyboard_arrow_down</span>
       </div>
 
+      <!-- Lectern AI companion button (books only, hidden if sidecar isn't configured) -->
+      <div v-if="canShowLectern" class="top-6 absolute cursor-pointer" :class="showCastBtn ? 'right-28' : 'right-16'">
+        <span class="material-symbols text-3xl" :class="coverBgIsLight && theme !== 'black' ? 'text-amber-700' : 'text-amber-300'" @click.stop="openLectern">auto_awesome</span>
+      </div>
+
       <!-- Cast button - Chromecast toggle -->
       <div v-show="showCastBtn" class="top-6 right-16 absolute cursor-pointer">
         <span class="material-symbols text-3xl" :class="coverBgIsLight && theme !== 'black' ? 'text-black' : ''" @click="castClick">{{ isCasting ? 'cast_connected' : 'cast' }}</span>
@@ -126,6 +131,20 @@
     <modals-chapters-modal v-model="showChapterModal" :current-chapter="currentChapter" :chapters="chapters" :playback-rate="currentPlaybackRate" @select="selectChapter" />
     <!-- More menu dialog - player settings and options -->
     <modals-dialog v-model="showMoreMenuDialog" :items="menuItems" width="80vw" @action="clickMenuAction" />
+
+    <!-- Auto-recap banner on fullscreen audio player -->
+    <lectern-recap-banner :visible="showFullscreen && showRecapBanner && !showLecternModal" :days-ago="recapBannerDays" :theme="theme" top-offset="4.25rem" @open="openRecapFromBanner" @dismiss="dismissRecapBanner" />
+
+    <!-- Lectern AI companion bottom sheet -->
+    <lectern-companion-sheet
+      v-model="showLecternModal"
+      :item-id="serverLibraryItemId"
+      :title="title"
+      :position="lecternPosition"
+      :last-read-at="lecternLastReadAt"
+      :progress="lecternProgress"
+      :theme="theme"
+    />
   </div>
 </template>
 
@@ -186,7 +205,14 @@ export default {
       coverRgb: 'rgb(55, 56, 56)',
       coverBgIsLight: false,
       titleMarquee: null,
-      isRefreshingUI: false
+      isRefreshingUI: false,
+      hasLecternWorker: false,
+      showLecternModal: false,
+      lecternPosition: null,
+      lecternLastReadAt: null,
+      lecternProgress: null,
+      showRecapBanner: false,
+      recapBannerDays: 0
     }
   },
   watch: {
@@ -194,6 +220,15 @@ export default {
       this.updateScreenSize()
       this.$store.commit('setPlayerFullscreen', !!val)
       document.querySelector('body').style.backgroundColor = this.showFullscreen ? this.coverRgb : ''
+      if (val) this.checkLecternForSession()
+    },
+    serverLibraryItemId: {
+      immediate: true,
+      handler() {
+        this.showRecapBanner = false
+        this.lecternLastReadAt = null
+        this.checkLecternForSession()
+      }
     },
     bookCoverAspectRatio() {
       this.updateScreenSize()
@@ -312,6 +347,9 @@ export default {
     isPodcast() {
       return this.mediaType === 'podcast'
     },
+    canShowLectern() {
+      return !this.isPodcast && !!this.serverLibraryItemId && this.hasLecternWorker
+    },
     mediaMetadata() {
       return this.playbackSession?.mediaMetadata || null
     },
@@ -422,6 +460,53 @@ export default {
     }
   },
   methods: {
+    async checkLecternForSession() {
+      this.hasLecternWorker = Boolean(await this.$readAlong.getWorkerUrl())
+      if (!this.hasLecternWorker || this.isPodcast || !this.serverLibraryItemId) return
+
+      const progress = this.$store.getters['user/getUserMediaProgress'](this.serverLibraryItemId)
+      const lastUpdate = Number(progress?.lastUpdate) || 0
+      if (!this.lecternLastReadAt && lastUpdate) this.lecternLastReadAt = lastUpdate
+      const frac = this.totalDuration > 0 ? this.currentTime / this.totalDuration : Number(progress?.progress) || 0
+      this.lecternProgress = frac || null
+
+      const status = await this.$readAlong.getAiStatus()
+      const minDays = status?.recapAfterDays ?? 3
+      const refTime = this.lecternLastReadAt || lastUpdate
+      if (!status?.features?.recap || minDays <= 0 || !refTime || frac < 0.01 || frac > 0.99) return
+
+      const daysAgo = Math.floor((Date.now() - refTime) / 86_400_000)
+      if (daysAgo < minDays) return
+
+      const promptKey = `lecternRecapPrompted-${this.serverLibraryItemId}`
+      const today = new Date().toISOString().slice(0, 10)
+      if (localStorage.getItem(promptKey) === today) return
+
+      this.recapBannerDays = daysAgo
+      this.showRecapBanner = true
+    },
+    async openLectern() {
+      this.showRecapBanner = false
+      let time = Number(this.currentTime) || 0
+      try {
+        const res = await AbsAudioPlayer.getCurrentTime()
+        if (Number.isFinite(Number(res?.value))) time = Number(res.value)
+      } catch {}
+      const fraction = this.totalDuration > 0 ? Math.max(0, Math.min(1, time / this.totalDuration)) : undefined
+      this.lecternProgress = fraction ?? this.lecternProgress
+      this.lecternPosition = { time, fraction }
+      this.showLecternModal = true
+    },
+    openRecapFromBanner() {
+      this.dismissRecapBanner()
+      this.openLectern()
+    },
+    dismissRecapBanner() {
+      this.showRecapBanner = false
+      if (this.serverLibraryItemId) {
+        localStorage.setItem(`lecternRecapPrompted-${this.serverLibraryItemId}`, new Date().toISOString().slice(0, 10))
+      }
+    },
     showSyncsFailedDialog() {
       Dialog.alert({
         title: this.$strings.HeaderProgressSyncFailed,

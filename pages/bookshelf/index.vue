@@ -10,6 +10,7 @@
     </div>
 
     <div class="w-full" :class="{ 'py-6': altViewEnabled }">
+      <lectern-what-next-card :is-podcast-library="currentLibraryIsPodcast" />
       <template v-for="(shelf, index) in shelves">
         <bookshelf-shelf :key="shelf.id" :label="getShelfLabel(shelf)" :entities="shelf.entities" :type="shelf.type" :style="{ zIndex: shelves.length - index }" />
       </template>

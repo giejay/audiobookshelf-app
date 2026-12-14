@@ -41,7 +41,8 @@ import TouchEvent from '@/objects/TouchEvent'
 export default {
   data() {
     return {
-      touchEvent: null
+      touchEvent: null,
+      hasLecternWorker: false
     }
   },
   watch: {
@@ -51,9 +52,13 @@ export default {
       }
     },
     show: {
-      handler(newVal) {
-        if (newVal) this.registerListener()
-        else this.removeListener()
+      async handler(newVal) {
+        if (newVal) {
+          this.registerListener()
+          this.hasLecternWorker = Boolean(await this.$readAlong.getWorkerUrl())
+        } else {
+          this.removeListener()
+        }
       }
     }
   },
@@ -108,6 +113,13 @@ export default {
           text: this.$strings.ButtonUserStats,
           to: '/stats'
         })
+        if (this.hasLecternWorker) {
+          items.push({
+            icon: 'auto_awesome',
+            text: 'What next?',
+            to: '/what-next'
+          })
+        }
       }
 
       if (this.$platform !== 'ios') {
