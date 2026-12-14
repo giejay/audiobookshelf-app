@@ -55,7 +55,6 @@
                 <p class="text-sm font-medium">Preparing recap (first time for this book)</p>
                 <p class="text-xs text-fg-muted truncate">
                   Chapter {{ preparing.done }} of {{ preparing.total }}
-                  <span v-if="preparing.currentChapterTitle">· {{ preparing.currentChapterTitle }}</span>
                 </p>
               </div>
             </div>
@@ -136,7 +135,6 @@
                 <p class="text-sm font-medium">Building X-Ray (first time for this book)</p>
                 <p class="text-xs text-fg-muted truncate">
                   Chapter {{ xrayPreparing.done }} of {{ xrayPreparing.total }}
-                  <span v-if="xrayPreparing.currentChapterTitle">· {{ xrayPreparing.currentChapterTitle }}</span>
                 </p>
               </div>
             </div>
@@ -618,8 +616,7 @@ export default {
           this.xrayLoading = false
           this.xrayPreparing = {
             done: res.done || 0,
-            total: res.total || 1,
-            currentChapterTitle: res.currentChapterTitle || ''
+            total: res.total || 1
           }
           this.xrayPollTimer = setTimeout(() => this.loadXray(), PREP_POLL_MS)
           return
@@ -677,8 +674,7 @@ export default {
           this.loading = false
           this.preparing = {
             done: res.done || 0,
-            total: res.total || 1,
-            currentChapterTitle: res.currentChapterTitle || ''
+            total: res.total || 1
           }
           this.pollTimer = setTimeout(() => this.loadRecap(), PREP_POLL_MS)
           return
