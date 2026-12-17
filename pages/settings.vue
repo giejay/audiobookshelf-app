@@ -169,6 +169,17 @@
       <ui-btn small :loading="readAlongTesting" @click="testReadAlongWorker">Save and test</ui-btn>
       <p class="pl-4 text-sm" :class="readAlongStatus.ok ? 'text-success' : 'text-error'">{{ readAlongStatus.message }}</p>
     </div>
+    <div v-if="!isiOS && readAlongWorkerUrl" class="py-2 flex items-center justify-between gap-3">
+      <div>
+        <p class="text-sm">Voice / Car Mode microphone</p>
+        <p class="text-xs text-fg-muted">Required for hands-free Ask on Android Auto</p>
+      </div>
+      <span v-if="micPermissionGranted" class="text-xs font-semibold text-success flex items-center gap-1">
+        <span class="material-symbols text-base leading-none">mic</span>
+        Allowed
+      </span>
+      <ui-btn v-else small @click="requestMicPermission">Allow mic</ui-btn>
+    </div>
 
     <!-- Android Auto settings -->
     <template v-if="!isiOS">
@@ -198,6 +209,7 @@
 
 <script>
 import { Dialog } from '@capacitor/dialog'
+import { AbsVoice } from '@/plugins/capacitor'
 import jumpLabelMixin from '@/mixins/jumpLabel'
 
 export default {
@@ -207,6 +219,7 @@ export default {
       readAlongWorkerUrl: '',
       readAlongTesting: false,
       readAlongStatus: { ok: false, message: '' },
+      micPermissionGranted: false,
       loading: false,
       deviceData: null,
       showMoreMenuDialog: false,
@@ -471,6 +484,18 @@ export default {
     async saveReadAlongWorkerUrl() {
       this.readAlongWorkerUrl = (await this.$readAlong.setWorkerUrl(this.readAlongWorkerUrl)) || ''
       this.readAlongStatus = { ok: false, message: '' }
+      AbsVoice.refreshAutoActions().catch(() => {})
+    },
+    async requestMicPermission() {
+      try {
+        const res = await AbsVoice.requestMicPermission()
+        this.micPermissionGranted = Boolean(res?.granted)
+        if (!this.micPermissionGranted) {
+          this.$toast.error('Microphone permission denied. Enable it in Android app settings.')
+        }
+      } catch (err) {
+        this.$toast.error(err?.message || 'Could not request microphone permission')
+      }
     },
     async testReadAlongWorker() {
       await this.saveReadAlongWorkerUrl()
@@ -710,6 +735,12 @@ export default {
     async init() {
       this.loading = true
       this.readAlongWorkerUrl = (await this.$readAlong.getWorkerUrl()) || ''
+      if (!this.isiOS) {
+        try {
+          const mic = await AbsVoice.checkMicPermission()
+          this.micPermissionGranted = Boolean(mic?.granted)
+        } catch {}
+      }
       this.theme = (await this.$localStore.getTheme()) || 'dark'
       this.deviceData = await this.$db.getDeviceData()
       this.$store.commit('setDeviceData', this.deviceData)

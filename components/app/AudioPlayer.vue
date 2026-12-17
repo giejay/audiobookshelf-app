@@ -11,19 +11,58 @@
         <span class="material-symbols text-5xl" :class="{ 'text-black text-opacity-75': coverBgIsLight && theme !== 'black' }" @click="collapseFullscreen">keyboard_arrow_down</span>
       </div>
 
-      <!-- Lectern AI companion button (books only, hidden if sidecar isn't configured) -->
-      <div v-if="canShowLectern" class="top-6 absolute cursor-pointer" :class="showCastBtn ? 'right-28' : 'right-16'">
-        <span class="material-symbols text-3xl" :class="coverBgIsLight && theme !== 'black' ? 'text-amber-700' : 'text-amber-300'" @click.stop="openLectern">auto_awesome</span>
+      <!-- Top-right player action buttons (Voice Ask, Lectern, Cast, Menu) -->
+      <div class="top-6 right-4 absolute flex items-center gap-3 z-20">
+        <!-- Lectern Voice Ask button (Android books with server STT enabled) -->
+        <div v-if="canShowLecternVoice" class="cursor-pointer flex items-center" @click.stop="triggerVoiceAsk">
+          <span
+            class="material-symbols text-3xl"
+            :class="
+              voiceState === 'listening'
+                ? 'text-error animate-pulse'
+                : voiceState === 'thinking'
+                  ? 'text-amber-300 animate-spin'
+                  : voiceState === 'speaking'
+                    ? 'text-amber-300'
+                    : coverBgIsLight && theme !== 'black'
+                      ? 'text-amber-700'
+                      : 'text-amber-300'
+            "
+          >
+            {{ voiceState === 'thinking' ? 'autorenew' : voiceState === 'speaking' ? 'volume_up' : 'mic' }}
+          </span>
+        </div>
+
+        <!-- Lectern AI companion button (books only, hidden if sidecar isn't configured) -->
+        <div v-if="canShowLectern" class="cursor-pointer flex items-center" @click.stop="openLectern">
+          <span class="material-symbols text-3xl" :class="coverBgIsLight && theme !== 'black' ? 'text-amber-700' : 'text-amber-300'">auto_awesome</span>
+        </div>
+
+        <!-- Cast button - Chromecast toggle -->
+        <div v-show="showCastBtn" class="cursor-pointer flex items-center" @click="castClick">
+          <span class="material-symbols text-3xl" :class="coverBgIsLight && theme !== 'black' ? 'text-black' : ''">{{ isCasting ? 'cast_connected' : 'cast' }}</span>
+        </div>
+
+        <!-- Player options menu button -->
+        <div class="cursor-pointer flex items-center" @click="showMoreMenuDialog = true">
+          <span class="material-symbols text-3xl" :class="{ 'text-black text-opacity-75': coverBgIsLight && theme !== 'black' }">more_vert</span>
+        </div>
       </div>
 
-      <!-- Cast button - Chromecast toggle -->
-      <div v-show="showCastBtn" class="top-6 right-16 absolute cursor-pointer">
-        <span class="material-symbols text-3xl" :class="coverBgIsLight && theme !== 'black' ? 'text-black' : ''" @click="castClick">{{ isCasting ? 'cast_connected' : 'cast' }}</span>
-      </div>
-
-      <!-- Player options menu button -->
-      <div class="top-6 right-4 absolute cursor-pointer">
-        <span class="material-symbols text-3xl" :class="{ 'text-black text-opacity-75': coverBgIsLight && theme !== 'black' }" @click="showMoreMenuDialog = true">more_vert</span>
+      <!-- Live voice status pill -->
+      <div v-if="voiceState !== 'idle' && voiceMode !== 'speak'" class="top-16 left-0 right-0 absolute flex justify-center z-40 pointer-events-auto">
+        <button
+          type="button"
+          class="px-3.5 py-1.5 rounded-full text-xs font-medium bg-black/75 text-white border border-amber-400/40 shadow-lg flex items-center gap-2"
+          @click.stop="triggerVoiceAsk"
+        >
+          <span class="material-symbols text-base leading-none" :class="voiceState === 'listening' ? 'text-error animate-pulse' : 'text-amber-300'">
+            {{ voiceState === 'listening' ? 'mic' : voiceState === 'thinking' ? 'autorenew' : 'volume_up' }}
+          </span>
+          <span>
+            {{ voiceState === 'listening' ? 'Listening… tap to send' : voiceState === 'thinking' ? 'Thinking…' : 'Speaking… tap to stop' }}
+          </span>
+        </button>
       </div>
 
       <!-- Playback method indicator (Direct/Local/Transcode) -->
@@ -150,7 +189,7 @@
 
 <script>
 import { Capacitor } from '@capacitor/core'
-import { AbsAudioPlayer } from '@/plugins/capacitor'
+import { AbsAudioPlayer, AbsVoice } from '@/plugins/capacitor'
 import { Dialog } from '@capacitor/dialog'
 import { getAverageColorFromCoverUrl } from '@/utils/coverAverageColor'
 import WrappingMarquee from '@/assets/WrappingMarquee.js'
@@ -207,6 +246,11 @@ export default {
       titleMarquee: null,
       isRefreshingUI: false,
       hasLecternWorker: false,
+      hasLecternVoice: false,
+      voiceState: 'idle',
+      voiceMode: '',
+      voiceStateListener: null,
+      voiceErrorListener: null,
       showLecternModal: false,
       lecternPosition: null,
       lecternLastReadAt: null,
@@ -350,6 +394,9 @@ export default {
     canShowLectern() {
       return !this.isPodcast && !!this.serverLibraryItemId && this.hasLecternWorker
     },
+    canShowLecternVoice() {
+      return this.canShowLectern && this.hasLecternVoice && this.$platform === 'android'
+    },
     mediaMetadata() {
       return this.playbackSession?.mediaMetadata || null
     },
@@ -471,6 +518,7 @@ export default {
       this.lecternProgress = frac || null
 
       const status = await this.$readAlong.getAiStatus()
+      this.hasLecternVoice = Boolean(status?.voice?.stt)
       const minDays = status?.recapAfterDays ?? 3
       const refTime = this.lecternLastReadAt || lastUpdate
       if (!status?.features?.recap || minDays <= 0 || !refTime || frac < 0.01 || frac > 0.99) return
@@ -484,6 +532,37 @@ export default {
 
       this.recapBannerDays = daysAgo
       this.showRecapBanner = true
+    },
+    async triggerVoiceAsk() {
+      if (this.voiceState === 'listening') {
+        await AbsVoice.finishListening().catch(() => {})
+        return
+      }
+      if (this.voiceState !== 'idle') {
+        await AbsVoice.stopVoice().catch(() => {})
+        return
+      }
+      try {
+        const perm = await AbsVoice.requestMicPermission()
+        if (!perm?.granted) {
+          this.$toast.error('Microphone permission is needed to ask by voice')
+          return
+        }
+        let time = Number(this.currentTime) || 0
+        try {
+          const res = await AbsAudioPlayer.getCurrentTime()
+          if (Number.isFinite(Number(res?.value))) time = Number(res.value)
+        } catch {}
+        const fraction = this.totalDuration > 0 ? Math.max(0, Math.min(1, time / this.totalDuration)) : undefined
+        await AbsVoice.startVoiceAsk({
+          itemId: this.serverLibraryItemId,
+          time,
+          fraction,
+          autoResume: true
+        })
+      } catch (err) {
+        this.$toast.error(err?.message || 'Could not start voice question')
+      }
     },
     async openLectern() {
       this.showRecapBanner = false
@@ -1092,6 +1171,23 @@ export default {
     document.body.addEventListener('touchstart', this.touchstart, { passive: false })
     document.body.addEventListener('touchend', this.touchend)
     document.body.addEventListener('touchmove', this.touchmove)
+    if (this.$platform === 'android') {
+      AbsVoice.addListener('onVoiceState', ({ state, mode }) => {
+        this.voiceState = state || 'idle'
+        this.voiceMode = mode || ''
+      })
+        .then((l) => {
+          this.voiceStateListener = l
+        })
+        .catch(() => {})
+      AbsVoice.addListener('onVoiceError', ({ message }) => {
+        if (message && !this.showLecternModal) this.$toast.error(message)
+      })
+        .then((l) => {
+          this.voiceErrorListener = l
+        })
+        .catch(() => {})
+    }
     this.$nextTick(this.init)
   },
   beforeDestroy() {
@@ -1117,6 +1213,8 @@ export default {
     if (AbsAudioPlayer.removeAllListeners) {
       AbsAudioPlayer.removeAllListeners()
     }
+    this.voiceStateListener?.remove?.()
+    this.voiceErrorListener?.remove?.()
     clearInterval(this.playInterval)
   }
 }

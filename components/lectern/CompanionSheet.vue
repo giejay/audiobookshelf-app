@@ -295,9 +295,12 @@
             </div>
 
             <!-- Loading indicator -->
-            <div v-if="askLoading" class="flex items-center gap-2.5 text-fg-muted py-2">
-              <widgets-spinner-icon class="h-5 w-5" />
-              <span class="text-xs">Thinking…</span>
+            <div v-if="askLoading || voiceAskActive" class="flex items-center gap-2.5 text-fg-muted py-2">
+              <widgets-spinner-icon v-if="voiceState !== 'listening'" class="h-5 w-5" />
+              <span v-else class="material-symbols text-lg text-error animate-pulse">mic</span>
+              <span class="text-xs">
+                {{ voiceState === 'listening' ? 'Listening… speak your question (tap mic when done)' : voiceState === 'speaking' ? 'Speaking answer…' : 'Thinking…' }}
+              </span>
             </div>
 
             <!-- Error -->
@@ -313,6 +316,15 @@
 
           <!-- Input bar pinned at bottom of Ask tab -->
           <form class="flex items-center gap-2 pt-2 border-t border-fg/10 flex-none" @submit.prevent="submitFreeQuestion">
+            <button
+              v-if="canVoiceAsk"
+              type="button"
+              class="p-2 rounded-xl border flex items-center justify-center flex-none"
+              :class="voiceState === 'listening' ? 'bg-error/20 border-error/50 text-error animate-pulse' : voiceAskActive ? 'bg-amber-500/20 border-amber-400/50 text-amber-300' : 'border-fg/15 bg-fg/5 text-fg-muted'"
+              @click="toggleSheetVoiceAsk"
+            >
+              <span class="material-symbols text-xl leading-none">{{ voiceState === 'speaking' ? 'stop' : 'mic' }}</span>
+            </button>
             <input
               v-model="askInput"
               type="text"
@@ -321,7 +333,7 @@
             />
             <button
               type="submit"
-              :disabled="askLoading || !askInput.trim()"
+              :disabled="askLoading || voiceAskActive || !askInput.trim()"
               class="px-3.5 py-2 rounded-xl text-xs font-semibold bg-amber-500/25 text-amber-300 border border-amber-400/40 disabled:opacity-40"
             >
               Ask
@@ -334,7 +346,7 @@
 </template>
 
 <script>
-import { AbsAudioPlayer, AbsTts } from '@/plugins/capacitor'
+import { AbsAudioPlayer, AbsTts, AbsVoice } from '@/plugins/capacitor'
 
 const PREP_POLL_MS = 1500
 
@@ -369,6 +381,11 @@ export default {
       speakingId: null,
       pollTimer: null,
       ttsListener: null,
+      voiceState: 'idle',
+      voiceMode: '',
+      voiceStateListener: null,
+      voiceResultListener: null,
+      voiceErrorListener: null,
       requestSeq: 0,
       // X-Ray tab state
       xray: null,
@@ -420,6 +437,12 @@ export default {
     isSingleWordSelection() {
       const t = (this.askSelection?.text || '').trim()
       return Boolean(t && !/\s/.test(t))
+    },
+    canVoiceAsk() {
+      return Boolean(this.aiStatus?.voice?.stt) && this.$platform === 'android'
+    },
+    voiceAskActive() {
+      return this.voiceMode === 'ask' && this.voiceState !== 'idle'
     },
     prepPercent() {
       if (!this.preparing || !this.preparing.total) return 10
@@ -577,19 +600,65 @@ export default {
         if (seq === this.askSeq) this.askLoading = false
       }
     },
+    async toggleSheetVoiceAsk() {
+      if (this.voiceState === 'listening') {
+        await AbsVoice.finishListening().catch(() => {})
+        return
+      }
+      if (this.voiceState !== 'idle') {
+        await AbsVoice.stopVoice().catch(() => {})
+        return
+      }
+      this.askError = null
+      this.stopSpeak()
+      try {
+        const perm = await AbsVoice.requestMicPermission()
+        if (!perm?.granted) {
+          this.askError = 'Microphone permission is needed to ask by voice.'
+          return
+        }
+        await AbsVoice.startVoiceAsk({
+          itemId: this.itemId,
+          time: Number.isFinite(Number(this.position?.time)) ? Number(this.position.time) : undefined,
+          fraction: Number.isFinite(Number(this.position?.fraction))
+            ? Number(this.position.fraction)
+            : Number.isFinite(Number(this.progress))
+              ? Number(this.progress)
+              : undefined,
+          autoResume: false
+        })
+      } catch (err) {
+        this.askError = err?.message || 'Could not start voice question'
+      }
+    },
     async speakText(text, lang, id = 'recap') {
       if (this.speaking && this.speakingId === id) {
         this.stopSpeak()
         return
       }
       if (!text) return
+      this.stopSpeak()
       if (this.$store.state.playerIsPlaying) {
         await AbsAudioPlayer.pausePlayer().catch(() => {})
       }
+      const resolvedLang = lang || this.$languageCodes?.current || 'en'
+      this.speaking = true
+      this.speakingId = id
+
+      // Prefer configured server TTS (Piper / Kokoro / OpenAI) on Android; fall back to device TTS
+      if (this.aiStatus?.voice?.tts && this.$platform === 'android') {
+        try {
+          await AbsVoice.speakServer({ text, lang: resolvedLang })
+          return
+        } catch {
+          // fall through to on-device TTS
+        }
+      }
+
       try {
         this.speaking = true
         this.speakingId = id
-        await AbsTts.speak({ text, lang: lang || this.$languageCodes?.current || 'en' })
+        await AbsTts.speak({ text, lang: resolvedLang })
       } catch (err) {
         this.speaking = false
         this.speakingId = null
@@ -706,6 +775,9 @@ export default {
         this.speaking = false
         this.speakingId = null
         AbsTts.stop().catch(() => {})
+        if (this.voiceMode === 'speak' && this.voiceState !== 'idle') {
+          AbsVoice.stopVoice().catch(() => {})
+        }
       }
     },
     cleanup() {
@@ -722,22 +794,56 @@ export default {
       this.xrayPreparing = null
       this.xrayLoading = false
       this.askLoading = false
+      if (this.voiceAskActive) {
+        AbsVoice.stopVoice().catch(() => {})
+      }
       this.stopSpeak()
     }
   },
   async mounted() {
     try {
       this.ttsListener = await AbsTts.addListener('onTtsState', ({ speaking }) => {
+        if (this.voiceMode === 'speak' && this.voiceState !== 'idle') return
         this.speaking = Boolean(speaking)
         if (!speaking) this.speakingId = null
       })
     } catch {
       // ignore if listener registration isn't supported
     }
+    if (this.$platform === 'android') {
+      try {
+        this.voiceStateListener = await AbsVoice.addListener('onVoiceState', ({ state, mode }) => {
+          this.voiceState = state || 'idle'
+          this.voiceMode = mode || ''
+          if (mode === 'speak' || (!mode && state === 'idle' && this.speaking)) {
+            this.speaking = state === 'speaking'
+            if (state === 'idle') this.speakingId = null
+          }
+        })
+        this.voiceResultListener = await AbsVoice.addListener('onVoiceResult', ({ mode, transcript, answer, language }) => {
+          if (!this.show || mode !== 'ask') return
+          if (transcript) {
+            this.askMessages.push({ role: 'user', content: transcript, display: transcript })
+          }
+          if (answer) {
+            this.askMessages.push({ role: 'assistant', content: answer, language: language || 'en' })
+          }
+        })
+        this.voiceErrorListener = await AbsVoice.addListener('onVoiceError', ({ mode, message }) => {
+          if (!this.show || mode !== 'ask') return
+          if (message) this.askError = message
+        })
+      } catch {
+        // ignore
+      }
+    }
   },
   beforeDestroy() {
     this.cleanup()
     this.ttsListener?.remove?.()
+    this.voiceStateListener?.remove?.()
+    this.voiceResultListener?.remove?.()
+    this.voiceErrorListener?.remove?.()
   }
 }
 </script>

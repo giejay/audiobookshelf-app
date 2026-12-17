@@ -113,6 +113,7 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
 
   lateinit var sleepTimerManager: SleepTimerManager
   lateinit var mediaProgressSyncer: MediaProgressSyncer
+  lateinit var voiceCompanionManager: VoiceCompanionManager
 
   private var notificationId = 10
   private var channelId = "audiobookshelf_channel"
@@ -206,6 +207,9 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
     castPlayer?.release()
     mediaSession.release()
     mediaProgressSyncer.reset()
+    if (this::voiceCompanionManager.isInitialized) {
+      voiceCompanionManager.destroy()
+    }
     metadataScope.cancel()
 
     super.onDestroy()
@@ -251,6 +255,9 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
 
     // Initialize Media Progress Syncer
     mediaProgressSyncer = MediaProgressSyncer(this, apiHandler)
+
+    // Initialize Lectern Voice Companion (works natively on Android Auto)
+    voiceCompanionManager = VoiceCompanionManager(this)
 
     // Initialize shake sensor
     Log.d(tag, "onCreate Register sensor listener ${mAccelerometer?.isWakeUpSensor}")
@@ -596,7 +603,37 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
               )
       )
     }
+    if (playbackSession.mediaType == "book" && this::voiceCompanionManager.isInitialized && voiceCompanionManager.isWorkerConfigured()) {
+      customActionProviders.add(LecternAskCustomActionProvider())
+      customActionProviders.add(LecternRecapCustomActionProvider())
+    }
     mediaSessionConnector.setCustomActionProviders(*customActionProviders.toTypedArray())
+  }
+
+  fun refreshMediaSessionCustomActions() {
+    currentPlaybackSession?.let { setMediaSessionConnectorCustomActions(it) }
+  }
+
+  fun isVoiceActive(): Boolean {
+    return this::voiceCompanionManager.isInitialized && voiceCompanionManager.isActive()
+  }
+
+  fun cancelVoice() {
+    if (this::voiceCompanionManager.isInitialized) {
+      voiceCompanionManager.cancel()
+    }
+  }
+
+  fun triggerLecternVoiceAsk() {
+    if (this::voiceCompanionManager.isInitialized) {
+      voiceCompanionManager.startVoiceAsk(autoResume = true)
+    }
+  }
+
+  fun triggerLecternVoiceRecap() {
+    if (this::voiceCompanionManager.isInitialized) {
+      voiceCompanionManager.startVoiceRecap(autoResume = true)
+    }
   }
 
   fun setMediaSessionConnectorPlaybackActions() {
@@ -2215,6 +2252,32 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
                       drawable
               )
               .setExtras(customActionExtras)
+              .build()
+    }
+  }
+
+  inner class LecternAskCustomActionProvider : CustomActionProvider {
+    override fun onCustomAction(player: Player, action: String, extras: Bundle?) {}
+
+    override fun getCustomAction(player: Player): PlaybackStateCompat.CustomAction? {
+      return PlaybackStateCompat.CustomAction.Builder(
+                      CUSTOM_ACTION_LECTERN_ASK,
+                      getContext().getString(R.string.action_lectern_ask),
+                      R.drawable.ic_lectern_ask
+              )
+              .build()
+    }
+  }
+
+  inner class LecternRecapCustomActionProvider : CustomActionProvider {
+    override fun onCustomAction(player: Player, action: String, extras: Bundle?) {}
+
+    override fun getCustomAction(player: Player): PlaybackStateCompat.CustomAction? {
+      return PlaybackStateCompat.CustomAction.Builder(
+                      CUSTOM_ACTION_LECTERN_RECAP,
+                      getContext().getString(R.string.action_lectern_recap),
+                      R.drawable.ic_lectern_recap
+              )
               .build()
     }
   }

@@ -25,6 +25,7 @@ import com.audiobookshelf.app.plugins.AbsDownloader
 import com.audiobookshelf.app.plugins.AbsFileSystem
 import com.audiobookshelf.app.plugins.AbsLogger
 import com.audiobookshelf.app.plugins.AbsTts
+import com.audiobookshelf.app.plugins.AbsVoice
 import com.getcapacitor.BridgeActivity
 
 
@@ -51,6 +52,7 @@ class MainActivity : BridgeActivity() {
     registerPlugin(AbsDatabase::class.java)
     registerPlugin(AbsLogger::class.java)
     registerPlugin(AbsTts::class.java)
+    registerPlugin(AbsVoice::class.java)
 
     super.onCreate(savedInstanceState)
     Log.d(tag, "onCreate")

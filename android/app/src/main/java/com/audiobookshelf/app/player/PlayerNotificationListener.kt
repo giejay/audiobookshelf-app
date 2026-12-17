@@ -11,12 +11,18 @@ class PlayerNotificationListener(var playerNotificationService:PlayerNotificatio
 
   companion object {
     var isForegroundService = false
+    @Volatile
+    var lastNotificationId: Int = 0
+    @Volatile
+    var lastNotification: Notification? = null
   }
 
   override fun onNotificationPosted(
     notificationId: Int,
     notification: Notification,
     onGoing: Boolean) {
+    lastNotificationId = notificationId
+    lastNotification = notification
 
     if (onGoing && !isForegroundService) {
       // Start foreground service

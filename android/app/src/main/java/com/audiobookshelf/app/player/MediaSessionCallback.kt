@@ -35,6 +35,9 @@ class MediaSessionCallback(var playerNotificationService:PlayerNotificationServi
 
   override fun onPlay() {
     Log.d(tag, "ON PLAY MEDIA SESSION COMPAT")
+    if (playerNotificationService.isVoiceActive()) {
+      playerNotificationService.cancelVoice()
+    }
     playerNotificationService.play()
   }
 
@@ -61,10 +64,18 @@ class MediaSessionCallback(var playerNotificationService:PlayerNotificationServi
 
   override fun onPause() {
     Log.d(tag, "ON PAUSE MEDIA SESSION COMPAT")
+    if (playerNotificationService.isVoiceActive()) {
+      playerNotificationService.cancelVoice()
+      return
+    }
     playerNotificationService.pause()
   }
 
   override fun onStop() {
+    if (playerNotificationService.isVoiceActive()) {
+      playerNotificationService.cancelVoice()
+      return
+    }
     playerNotificationService.pause()
   }
 
@@ -281,6 +292,8 @@ class MediaSessionCallback(var playerNotificationService:PlayerNotificationServi
       CUSTOM_ACTION_SKIP_FORWARD -> onSkipToNext()
       CUSTOM_ACTION_SKIP_BACKWARD -> onSkipToPrevious()
       CUSTOM_ACTION_CHANGE_SPEED -> onChangeSpeed()
+      CUSTOM_ACTION_LECTERN_ASK -> playerNotificationService.triggerLecternVoiceAsk()
+      CUSTOM_ACTION_LECTERN_RECAP -> playerNotificationService.triggerLecternVoiceRecap()
     }
   }
 }
