@@ -55,9 +55,10 @@
               <span class="material-symbols text-2xl fill">{{ playerIsPlaying ? 'pause' : 'play_arrow' }}</span>
               <span class="px-1 text-sm">{{ playerIsPlaying ? $strings.ButtonPause : isPodcast ? $strings.ButtonNextEpisode : hasLocal ? $strings.ButtonPlay : $strings.ButtonStream }}</span>
             </ui-btn>
-            <ui-btn v-if="showRead" color="info" class="flex items-center justify-center mx-1" :class="showPlay ? '' : 'flex-grow'" :padding-x="2" @click="readBook">
-              <span class="material-symbols text-2xl">auto_stories</span>
-              <span v-if="!showPlay" class="px-2 text-base">{{ $strings.ButtonRead }} {{ ebookFormat }}</span>
+            <ui-btn v-if="showRead" color="info" class="flex items-center justify-center mx-1" :class="showPlay ? '' : 'flex-grow'" :padding-x="showPlay ? 3 : 4" @click="readBook">
+              <span class="material-symbols text-2xl">{{ readAlongFile ? 'chrome_reader_mode' : 'auto_stories' }}</span>
+              <span class="px-1.5 text-sm">{{ $strings.ButtonRead }}</span>
+              <span v-if="readAlongFile && showPlay" class="material-symbols text-base opacity-85">graphic_eq</span>
             </ui-btn>
             <ui-btn v-if="showDownload" :color="downloadItem ? 'warning' : 'primary'" class="flex items-center justify-center mx-1" :padding-x="2" @click="downloadClick">
               <span class="material-symbols text-2xl" :class="downloadItem || startingDownload ? 'animate-pulse' : ''">{{ downloadItem || startingDownload ? 'downloading' : 'download' }}</span>
@@ -71,7 +72,7 @@
             <span class="px-1 text-base">{{ $strings.LabelMissing }}</span>
           </ui-btn>
 
-          <readalong-item-panel v-if="!isLocal && !isPodcast && !isMissing" :library-item="libraryItem" @open="openReadAlong" @refresh="loadServerLibraryItem" />
+          <readalong-item-panel v-if="!isLocal && !isPodcast && !isMissing" ref="readAlongPanel" :library-item="libraryItem" @state="readAlongState = $event" @refresh="loadServerLibraryItem" />
 
           <div v-if="!isPodcast && progressPercent > 0" class="px-4 py-2 bg-primary text-sm font-semibold rounded-md text-fg mt-4 text-center">
             <p>{{ $strings.LabelYourProgress }}: {{ Math.round(progressPercent * 100) }}%</p>
@@ -159,7 +160,18 @@
     </div>
 
     <!-- modals -->
-    <modals-item-more-menu-modal v-model="showMoreMenu" :library-item="libraryItem" :rss-feed="rssFeed" :processing.sync="processing" />
+    <modals-item-more-menu-modal
+      v-model="showMoreMenu"
+      :library-item="libraryItem"
+      :rss-feed="rssFeed"
+      :processing.sync="processing"
+      :show-create-read-along="showCreateReadAlongMenu"
+      :show-rebuild-read-along="showRebuildReadAlongMenu"
+      :show-original-ebook="showOriginalEbookMenu"
+      @readalong-build="$refs.readAlongPanel && $refs.readAlongPanel.build(false)"
+      @readalong-rebuild="$refs.readAlongPanel && $refs.readAlongPanel.rebuild()"
+      @read-original="readOriginalBook"
+    />
 
     <modals-select-local-folder-modal v-model="showSelectLocalFolder" :media-type="mediaType" @select="selectedLocalFolder" />
 
@@ -223,7 +235,8 @@ export default {
       descriptionClamped: false,
       showFullDescription: false,
       episodeStartingPlayback: null,
-      startingDownload: false
+      startingDownload: false,
+      readAlongState: { hasWorker: false, hasReadAlong: false, canBuild: false, active: false }
     }
   },
   mixins: [cellularPermissionHelpers],
@@ -447,8 +460,22 @@ export default {
     showPlay() {
       return !this.isMissing && !this.isInvalid && (this.numTracks || this.episodes.length)
     },
+    readAlongFile() {
+      if (this.isPodcast) return null
+      if (!this.isLocal) return this.$readAlong.findFile(this.libraryItem)
+      return this.$readAlong.isReadAlongFile(this.ebookFile) ? this.ebookFile : null
+    },
     showRead() {
-      return this.ebookFile
+      return Boolean(this.ebookFile || this.readAlongFile)
+    },
+    showCreateReadAlongMenu() {
+      return !this.isLocal && !this.isPodcast && !this.isMissing && !this.readAlongFile && this.readAlongState.canBuild && !this.readAlongState.active
+    },
+    showRebuildReadAlongMenu() {
+      return !this.isLocal && !this.isPodcast && !this.isMissing && Boolean(this.readAlongFile) && this.readAlongState.hasWorker && !this.readAlongState.active
+    },
+    showOriginalEbookMenu() {
+      return !this.isLocal && !this.isPodcast && Boolean(this.readAlongFile) && Boolean(this.ebookFile) && !this.$readAlong.isPrimary(this.libraryItem)
     },
     showDownload() {
       if (this.isPodcast || this.hasLocal) return false
@@ -507,26 +534,26 @@ export default {
       this.showMoreMenu = true
     },
     readBook() {
+      if (this.readAlongFile) {
+        // Automatically open the synced read-along EPUB. If audio is already playing for
+        // this book, EpubReader jumps to the live sentence and follows along; otherwise it
+        // opens quietly for reading (with a tap-to-show Listen bar in the reader).
+        if (this.isLocal || this.$readAlong.isPrimary(this.libraryItem)) {
+          const libraryItem = this.localLibraryItem?.media?.ebookFile ? this.localLibraryItem : this.libraryItem
+          this.$store.commit('showReader', { libraryItem, keepProgress: true, readAlong: true, startAudio: false })
+        } else {
+          this.$store.commit('showReader', { libraryItem: this.libraryItem, keepProgress: false, fileId: this.readAlongFile.ino, readAlong: true, startAudio: false })
+        }
+        return
+      }
+      this.readOriginalBook()
+    },
+    readOriginalBook() {
       if (this.localLibraryItem?.media?.ebookFile) {
         // Has local ebook file
         this.$store.commit('showReader', { libraryItem: this.localLibraryItem, keepProgress: true })
       } else {
         this.$store.commit('showReader', { libraryItem: this.libraryItem, keepProgress: true })
-      }
-    },
-    /**
-     * Opens the read-along and starts the audio from where the reader opens
-     * (the reader picks the newer of the reading and listening positions).
-     */
-    openReadAlong(file) {
-      if (this.$readAlong.isPrimary(this.libraryItem)) {
-        // the read-along is the book's own ebook: use a download if there is one,
-        // and save the reading position as usual
-        const libraryItem = this.localLibraryItem?.media?.ebookFile ? this.localLibraryItem : this.libraryItem
-        this.$store.commit('showReader', { libraryItem, keepProgress: true, readAlong: true, startAudio: true })
-      } else {
-        // a supplementary ebook: its positions don't fit the primary epub, so don't save them
-        this.$store.commit('showReader', { libraryItem: this.libraryItem, keepProgress: false, fileId: file.ino, readAlong: true, startAudio: true })
       }
     },
     playAtTimestamp(seconds) {

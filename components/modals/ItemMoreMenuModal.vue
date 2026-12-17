@@ -30,7 +30,10 @@ export default {
       type: Object,
       default: () => null
     },
-    hideRssFeedOption: Boolean
+    hideRssFeedOption: Boolean,
+    showCreateReadAlong: Boolean,
+    showRebuildReadAlong: Boolean,
+    showOriginalEbook: Boolean
   },
   data() {
     return {
@@ -135,6 +138,30 @@ export default {
         }
       }
 
+      if (this.showCreateReadAlong) {
+        items.push({
+          text: 'Create read-along',
+          value: 'createReadAlong',
+          icon: 'graphic_eq'
+        })
+      }
+
+      if (this.showRebuildReadAlong) {
+        items.push({
+          text: 'Rebuild read-along',
+          value: 'rebuildReadAlong',
+          icon: 'refresh'
+        })
+      }
+
+      if (this.showOriginalEbook) {
+        items.push({
+          text: 'Open original ebook',
+          value: 'openOriginalEbook',
+          icon: 'auto_stories'
+        })
+      }
+
       if (this.isConnectedToServer) {
         items.push({
           text: this.$strings.ButtonGoToWebClient,
@@ -179,6 +206,30 @@ export default {
     },
     serverLibraryItemId() {
       if (!this.isLocal) return this.libraryItem?.id
+      if (this.showCreateReadAlong) {
+        items.push({
+          text: 'Create read-along',
+          value: 'createReadAlong',
+          icon: 'graphic_eq'
+        })
+      }
+
+      if (this.showRebuildReadAlong) {
+        items.push({
+          text: 'Rebuild read-along',
+          value: 'rebuildReadAlong',
+          icon: 'refresh'
+        })
+      }
+
+      if (this.showOriginalEbook) {
+        items.push({
+          text: 'Open original ebook',
+          value: 'openOriginalEbook',
+          icon: 'auto_stories'
+        })
+      }
+
       if (this.isConnectedToServer) {
         return this.libraryItem.libraryItemId
       }
@@ -193,6 +244,30 @@ export default {
     },
     serverEpisodeId() {
       if (!this.isLocal) return this.episode?.id
+      if (this.showCreateReadAlong) {
+        items.push({
+          text: 'Create read-along',
+          value: 'createReadAlong',
+          icon: 'graphic_eq'
+        })
+      }
+
+      if (this.showRebuildReadAlong) {
+        items.push({
+          text: 'Rebuild read-along',
+          value: 'rebuildReadAlong',
+          icon: 'refresh'
+        })
+      }
+
+      if (this.showOriginalEbook) {
+        items.push({
+          text: 'Open original ebook',
+          value: 'openOriginalEbook',
+          icon: 'auto_stories'
+        })
+      }
+
       if (this.isConnectedToServer) {
         return this.episode.serverEpisodeId
       }
@@ -295,6 +370,12 @@ export default {
         this.showSendEbookDevicesModal = true
       } else if (action === 'openWebClient') {
         this.$store.dispatch('user/openWebClient', `/item/${this.serverLibraryItemId}`)
+      } else if (action === 'createReadAlong') {
+        this.$emit('readalong-build')
+      } else if (action === 'rebuildReadAlong') {
+        this.$emit('readalong-rebuild')
+      } else if (action === 'openOriginalEbook') {
+        this.$emit('read-original')
       }
     },
     async toggleFinished() {

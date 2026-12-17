@@ -49,6 +49,32 @@
         </div>
       </div>
 
+      <!-- Cover / Text view switcher pill (books with an ebook or read-along) -->
+      <div v-if="canShowTextToggle && !(voiceState !== 'idle' && voiceMode !== 'speak')" class="top-16 left-0 right-0 absolute flex justify-center z-40 pointer-events-none">
+        <div
+          class="pointer-events-auto inline-flex items-center p-0.5 rounded-full border backdrop-blur-sm shadow-sm text-xs font-medium"
+          :class="coverBgIsLight && theme !== 'black' ? 'bg-black/10 border-black/15 text-black/75' : 'bg-black/35 border-white/15 text-white/75'"
+          @click.stop
+        >
+          <button
+            type="button"
+            class="inline-flex items-center gap-1 px-3 py-1 rounded-full transition-colors"
+            :class="coverBgIsLight && theme !== 'black' ? 'bg-black/80 text-white' : 'bg-white/20 text-white'"
+          >
+            <span class="material-symbols text-sm leading-none">headphones</span>
+            <span>Cover</span>
+          </button>
+          <button
+            type="button"
+            class="inline-flex items-center gap-1 px-3 py-1 rounded-full transition-colors"
+            @click.stop="switchToTextView"
+          >
+            <span class="material-symbols text-sm leading-none">{{ sessionReadAlongFile ? 'chrome_reader_mode' : 'auto_stories' }}</span>
+            <span>Text</span>
+          </button>
+        </div>
+      </div>
+
       <!-- Live voice status pill -->
       <div v-if="voiceState !== 'idle' && voiceMode !== 'speak' && !showLecternModal" class="top-16 left-0 right-0 absolute flex justify-center z-40 pointer-events-auto">
         <button
@@ -256,7 +282,11 @@ export default {
       lecternLastReadAt: null,
       lecternProgress: null,
       showRecapBanner: false,
-      recapBannerDays: 0
+      recapBannerDays: 0,
+      sessionFullLibraryItem: null,
+      sessionItemFetchSeq: 0,
+      pendingExpandOnStart: false,
+      pendingExpandTimer: null
     }
   },
   watch: {
@@ -268,9 +298,12 @@ export default {
     },
     serverLibraryItemId: {
       immediate: true,
-      handler() {
+      handler(val) {
         this.showRecapBanner = false
         this.lecternLastReadAt = null
+        if (!val || this.sessionFullLibraryItem?.id !== val) {
+          this.sessionFullLibraryItem = null
+        }
         this.checkLecternForSession()
       }
     },
@@ -397,6 +430,34 @@ export default {
     canShowLecternVoice() {
       return this.canShowLectern && this.hasLecternVoice && this.$platform === 'android'
     },
+    sessionReadAlongFile() {
+      if (this.isPodcast) return null
+      if (this.sessionFullLibraryItem) {
+        const found = this.$readAlong.findFile(this.sessionFullLibraryItem)
+        if (found) return found
+      }
+      if (this.localLibraryItem?.media?.ebookFile && this.$readAlong.isReadAlongFile(this.localLibraryItem.media.ebookFile)) {
+        return this.localLibraryItem.media.ebookFile
+      }
+      return null
+    },
+    canShowTextToggle() {
+      if (this.isPodcast) return false
+      return Boolean(
+        this.sessionReadAlongFile ||
+          this.localLibraryItem?.media?.ebookFile ||
+          this.sessionFullLibraryItem?.media?.ebookFile ||
+          this.libraryItem?.media?.ebookFile
+      )
+    },
+    isReaderShowingThisBook() {
+      const store = this.$store.state
+      if (!store.showReader || !store.selectedLibraryItem) return false
+      const sel = store.selectedLibraryItem
+      const selIds = [sel.id, sel.libraryItemId, sel.localLibraryItem?.id].filter(Boolean)
+      const myIds = [this.serverLibraryItemId, this.localLibraryItem?.id, this.libraryItem?.id].filter(Boolean)
+      return myIds.some((id) => selIds.includes(id))
+    },
     mediaMetadata() {
       return this.playbackSession?.mediaMetadata || null
     },
@@ -507,7 +568,65 @@ export default {
     }
   },
   methods: {
+    async loadSessionFullLibraryItem() {
+      const itemId = this.serverLibraryItemId
+      if (this.isPodcast || !itemId || !this.$store.state.socketConnected) {
+        if (!itemId) this.sessionFullLibraryItem = null
+        return
+      }
+      if (this.sessionFullLibraryItem?.id === itemId) return
+      const seq = ++this.sessionItemFetchSeq
+      try {
+        const item = await this.$nativeHttp.get(`/api/items/${itemId}?expanded=1`, { connectTimeout: 5000 }).catch(() => null)
+        if (seq === this.sessionItemFetchSeq && this.serverLibraryItemId === itemId && item) {
+          this.sessionFullLibraryItem = item
+        }
+      } catch {
+        // ignore network errors
+      }
+    },
+    async switchToTextView() {
+      await this.$hapticsImpact()
+      if (this.isReaderShowingThisBook) {
+        this.collapseFullscreen()
+        return
+      }
+
+      const raFile = this.sessionReadAlongFile
+      if (raFile && this.sessionFullLibraryItem) {
+        if (this.$readAlong.isPrimary(this.sessionFullLibraryItem)) {
+          const item = this.localLibraryItem?.media?.ebookFile ? this.localLibraryItem : this.sessionFullLibraryItem
+          this.$store.commit('showReader', { libraryItem: item, keepProgress: true, readAlong: true, startAudio: false })
+        } else {
+          this.$store.commit('showReader', { libraryItem: this.sessionFullLibraryItem, keepProgress: false, fileId: raFile.ino, readAlong: true, startAudio: false })
+        }
+      } else if (this.localLibraryItem?.media?.ebookFile) {
+        const isRa = this.$readAlong.isReadAlongFile(this.localLibraryItem.media.ebookFile)
+        this.$store.commit('showReader', { libraryItem: this.localLibraryItem, keepProgress: true, readAlong: isRa, startAudio: false })
+      } else if (this.sessionFullLibraryItem?.media?.ebookFile || this.libraryItem?.media?.ebookFile) {
+        const item = this.sessionFullLibraryItem?.media?.ebookFile ? this.sessionFullLibraryItem : this.libraryItem
+        this.$store.commit('showReader', { libraryItem: item, keepProgress: true, readAlong: false, startAudio: false })
+      } else {
+        return
+      }
+
+      this.collapseFullscreen()
+    },
+    expandPlayerEvt() {
+      if (this.playbackSession) {
+        this.expandToFullscreen()
+      }
+    },
+    expandPlayerOnStartEvt() {
+      this.pendingExpandOnStart = true
+      clearTimeout(this.pendingExpandTimer)
+      this.pendingExpandTimer = setTimeout(() => {
+        this.pendingExpandOnStart = false
+        this.pendingExpandTimer = null
+      }, 10000)
+    },
     async checkLecternForSession() {
+      this.loadSessionFullLibraryItem()
       this.hasLecternWorker = Boolean(await this.$readAlong.getWorkerUrl())
       if (!this.hasLecternWorker || this.isPodcast || !this.serverLibraryItemId) return
 
@@ -988,6 +1107,7 @@ export default {
       this.isEnded = false
       this.isLoading = false
       this.playbackSession = null
+      this.sessionFullLibraryItem = null
     },
     async loadPlayerSettings() {
       const savedPlayerSettings = await this.$localStore.getPlayerSettings()
@@ -1049,11 +1169,22 @@ export default {
     onPlaybackSession(playbackSession) {
       console.log('onPlaybackSession received', JSON.stringify(playbackSession))
       this.playbackSession = playbackSession
+      if (playbackSession?.libraryItemId && this.sessionFullLibraryItem?.id !== playbackSession.libraryItemId) {
+        this.sessionFullLibraryItem = null
+      }
 
       this.isEnded = false
       this.isLoading = true
       this.syncStatus = 0
       this.$store.commit('setPlaybackSession', this.playbackSession)
+      this.loadSessionFullLibraryItem()
+
+      if (this.pendingExpandOnStart) {
+        this.pendingExpandOnStart = false
+        clearTimeout(this.pendingExpandTimer)
+        this.pendingExpandTimer = null
+        this.$nextTick(() => this.expandToFullscreen())
+      }
 
       // Set track width
       this.$nextTick(() => {
@@ -1168,6 +1299,8 @@ export default {
     window.addEventListener('resize', this.screenOrientationChange)
 
     this.$eventBus.$on('minimize-player', this.minimizePlayerEvt)
+    this.$eventBus.$on('expand-player', this.expandPlayerEvt)
+    this.$eventBus.$on('expand-player-on-start', this.expandPlayerOnStartEvt)
     document.body.addEventListener('touchstart', this.touchstart, { passive: false })
     document.body.addEventListener('touchend', this.touchend)
     document.body.addEventListener('touchmove', this.touchmove)
@@ -1206,6 +1339,9 @@ export default {
 
     this.forceCloseDropdownMenu()
     this.$eventBus.$off('minimize-player', this.minimizePlayerEvt)
+    this.$eventBus.$off('expand-player', this.expandPlayerEvt)
+    this.$eventBus.$off('expand-player-on-start', this.expandPlayerOnStartEvt)
+    clearTimeout(this.pendingExpandTimer)
     document.body.removeEventListener('touchstart', this.touchstart)
     document.body.removeEventListener('touchend', this.touchend)
     document.body.removeEventListener('touchmove', this.touchmove)

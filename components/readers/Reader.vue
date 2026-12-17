@@ -2,37 +2,93 @@
   <div v-if="show" :data-theme="ereaderTheme" class="group fixed top-0 left-0 right-0 layout-wrapper w-full z-40 pt-8 data-[theme=black]:bg-black data-[theme=black]:text-white data-[theme=dark]:bg-[#232323] data-[theme=dark]:text-white data-[theme=light]:bg-white data-[theme=light]:text-black" :class="{ 'reader-player-open': isPlayerOpen && !isEpub }">
     <!-- toolbar -->
     <div class="w-full px-2 fixed top-0 left-0 z-30 transition-transform bg-bg text-fg" :class="`${showingToolbar ? 'translate-y-0' : '-translate-y-36'} ${isIos ? 'pt-14 h-36' : 'pt-10 h-32'}`" :style="{ boxShadow: showingToolbar ? '0px 8px 8px #11111155' : '' }" @touchstart.stop @mousedown.stop @touchend.stop @mouseup.stop>
-      <div class="flex items-center mb-2">
-        <button type="button" class="inline-flex mx-2" @click.stop="show = false">
+      <div class="flex items-center justify-between gap-2 mb-1.5 min-h-[36px]">
+        <button type="button" class="inline-flex mx-1 flex-none" @click.stop="show = false">
           <span class="material-symbols text-3xl text-fg">chevron_left</span>
         </button>
-        <div class="flex-grow" />
-        <button v-if="readAlong && readAlongReturnTime !== null" type="button" class="inline-flex items-center mx-2 px-2 py-1 rounded-full border border-current text-sm text-fg" @click.stop="clickReadAlongReturn">
-          <span class="material-symbols text-xl text-fg mr-1">undo</span>
-          {{ $secondsToTimestamp(readAlongReturnTime) }}
-        </button>
-        <button v-if="readAlong" type="button" class="inline-flex mx-2" @click.stop="clickListenBtn">
-          <span class="material-symbols text-2xl text-fg">headphones</span>
-        </button>
-        <button v-if="canShowLectern" type="button" class="inline-flex mx-2" @click.stop="clickLecternBtn">
-          <span class="material-symbols text-2xl text-amber-400">auto_awesome</span>
-        </button>
-        <button v-if="isComic || isEpub" type="button" class="inline-flex mx-2" @click.stop="clickTOCBtn">
-          <span class="material-symbols text-2xl text-fg">format_list_bulleted</span>
-        </button>
-        <button v-if="isEpub" type="button" class="inline-flex mx-2" @click.stop="clickSettingsBtn">
-          <span class="material-symbols text-2xl text-fg">settings</span>
-        </button>
-        <button v-if="comicHasMetadata" type="button" class="inline-flex mx-2" @click.stop="clickMetadataBtn">
-          <span class="material-symbols text-2xl text-fg">more</span>
-        </button>
+
+        <div
+          v-if="isEpub && canSwitchToAudio"
+          class="inline-flex items-center p-0.5 rounded-full border border-fg/15 bg-fg/5 text-xs font-medium flex-none"
+        >
+          <button
+            type="button"
+            class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-fg-muted transition-colors"
+            @click.stop="switchToCoverView"
+          >
+            <span class="material-symbols text-sm leading-none">headphones</span>
+            <span>Cover</span>
+          </button>
+          <button
+            type="button"
+            class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-fg/15 text-fg transition-colors"
+          >
+            <span class="material-symbols text-sm leading-none">{{ readAlong ? 'chrome_reader_mode' : 'auto_stories' }}</span>
+            <span>Text</span>
+          </button>
+        </div>
+        <div v-else class="flex-grow" />
+
+        <div class="flex items-center flex-none">
+          <button v-if="canShowLectern" type="button" class="inline-flex mx-1.5" @click.stop="clickLecternBtn">
+            <span class="material-symbols text-2xl text-amber-400">auto_awesome</span>
+          </button>
+          <button v-if="isComic || isEpub" type="button" class="inline-flex mx-1.5" @click.stop="clickTOCBtn">
+            <span class="material-symbols text-2xl text-fg">format_list_bulleted</span>
+          </button>
+          <button v-if="isEpub" type="button" class="inline-flex mx-1.5" @click.stop="clickSettingsBtn">
+            <span class="material-symbols text-2xl text-fg">settings</span>
+          </button>
+          <button v-if="comicHasMetadata" type="button" class="inline-flex mx-1.5" @click.stop="clickMetadataBtn">
+            <span class="material-symbols text-2xl text-fg">more</span>
+          </button>
+        </div>
       </div>
 
-      <p class="text-center truncate">{{ title }}</p>
+      <div class="flex items-center justify-center gap-2 px-3">
+        <p class="text-center text-sm text-fg-muted truncate">{{ title }}</p>
+        <button
+          v-if="readAlong && readAlongReturnTime !== null"
+          type="button"
+          class="inline-flex items-center px-2 py-0.5 rounded-full border border-fg/25 text-xs text-fg flex-none"
+          @click.stop="clickReadAlongReturn"
+        >
+          <span class="material-symbols text-base text-fg mr-1 leading-none">undo</span>
+          {{ $secondsToTimestamp(readAlongReturnTime) }}
+        </button>
+      </div>
     </div>
 
     <!-- ereader -->
     <component v-if="readerComponentName" ref="readerComponent" :is="readerComponentName" :url="ebookUrl" :library-item="selectedLibraryItem" :is-local="isLocal" :keep-progress="keepProgress" :read-along="readAlong" :start-audio="readAlongStartAudio" :showing-toolbar="showingToolbar" :xray-entries="xrayEntries" :ai-ask-enabled="aiAskEnabled" @read-along-return="readAlongReturnTime = $event" @open-xray="openXrayEntity" @open-ask="openAskSelection" @touchstart="touchstart" @touchmove="touchmove" @touchcancel="touchcancel" @touchend="touchend" @loaded="readerLoaded" @hook:mounted="readerMounted" />
+
+    <!-- Tap-to-show Listen bar when reading silently on a book with audio -->
+    <div
+      v-if="isEpub && canSwitchToAudio && !isThisBookInPlayer"
+      class="w-full fixed bottom-0 left-0 right-0 z-30 transition-transform bg-bg text-fg border-t border-fg/10 px-4 pt-3 pb-5 flex items-center justify-between gap-3"
+      :class="showingToolbar ? 'translate-y-0' : 'translate-y-32'"
+      :style="{ boxShadow: showingToolbar ? '0px -6px 12px #11111144' : '' }"
+      @touchstart.stop
+      @mousedown.stop
+      @touchend.stop
+      @mouseup.stop
+    >
+      <div class="flex items-center gap-2.5 min-w-0">
+        <span class="material-symbols text-2xl text-fg-muted flex-none">headphones</span>
+        <div class="min-w-0">
+          <p class="text-sm font-medium truncate">{{ readAlong ? 'Read along ready' : 'Audiobook available' }}</p>
+          <p class="text-xs text-fg-muted truncate">{{ readAlong ? 'Start narrating from this page' : 'Listen while you read' }}</p>
+        </div>
+      </div>
+      <button
+        type="button"
+        class="inline-flex items-center gap-1 px-4 py-2 rounded-full bg-success text-white text-xs font-semibold flex-none shadow-sm"
+        @click.stop="clickListenFromReader"
+      >
+        <span class="material-symbols text-lg fill leading-none">play_arrow</span>
+        <span>Listen</span>
+      </button>
+    </div>
 
     <!-- Auto-recap banner when returning to a book after N days -->
     <lectern-recap-banner :visible="showRecapBanner && !showingToolbar && !showLecternModal" :days-ago="recapBannerDays" :theme="ereaderTheme" @open="openRecapFromBanner" @dismiss="dismissRecapBanner" />
@@ -404,9 +460,27 @@ export default {
     isPlayerOpen() {
       return this.$store.getters['getIsPlayerOpen']
     },
+    isThisBookInPlayer() {
+      const session = this.$store.state.currentPlaybackSession
+      if (!session || !this.selectedLibraryItem) return false
+      const ids = [this.lecternItemId, this.selectedLibraryItem.id, this.selectedLibraryItem.localLibraryItem?.id].filter(Boolean)
+      return ids.includes(session.libraryItemId) || ids.includes(session.localLibraryItem?.id) || ids.includes(session.localLibraryItem?.libraryItemId)
+    },
+    canSwitchToAudio() {
+      if (!this.selectedLibraryItem || this.selectedLibraryItem.mediaType === 'podcast') return false
+      if (this.isThisBookInPlayer) return true
+      const m = this.media || {}
+      const numAudio = m.tracks?.length || m.numTracks || m.audioFiles?.length || 0
+      if (numAudio > 0) return true
+      const localM = this.selectedLibraryItem.localLibraryItem?.media || {}
+      return (localM.tracks?.length || localM.numTracks || localM.audioFiles?.length || 0) > 0
+    },
     /** The epub reader keeps the audio player out of sight until its menu is open. */
     hidesPlayer() {
-      return this.show && this.isEpub && !this.showingToolbar
+      if (!this.show || !this.isEpub) return false
+      if (!this.showingToolbar) return true
+      if (this.canSwitchToAudio && !this.isThisBookInPlayer) return true
+      return false
     },
     keepProgress() {
       return this.$store.state.ereaderKeepProgress
@@ -466,9 +540,28 @@ export default {
         this.showTOCModal = true
       }
     },
-    clickListenBtn() {
+    startAudioFromReader() {
+      if (this.readAlong && this.$refs.readerComponent?.readAlongItems?.length && this.$refs.readerComponent?.readAlongListenFromHere) {
+        this.$refs.readerComponent.readAlongListenFromHere()
+        return
+      }
+      if (!this.selectedLibraryItem) return
+      const libraryItemId = this.isLocal ? this.selectedLibraryItem.id : this.selectedLibraryItem.localLibraryItem?.id || this.selectedLibraryItem.id
+      this.$store.commit('setPlayerIsStartingPlayback', libraryItemId)
+      this.$eventBus.$emit('play-item', { libraryItemId, serverLibraryItemId: this.lecternItemId })
+    },
+    clickListenFromReader() {
       this.hideToolbar()
-      this.$refs.readerComponent?.readAlongListenFromHere?.()
+      this.startAudioFromReader()
+    },
+    switchToCoverView() {
+      this.hideToolbar()
+      if (this.isThisBookInPlayer) {
+        this.$eventBus.$emit('expand-player')
+      } else {
+        this.$eventBus.$emit('expand-player-on-start')
+        this.startAudioFromReader()
+      }
     },
     clickReadAlongReturn() {
       this.hideToolbar()

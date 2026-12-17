@@ -1,33 +1,16 @@
 <template>
-  <div v-if="readAlongFile || (workerUrl && canBuild)" class="mt-4">
-    <!-- read-along exists -->
-    <div v-if="readAlongFile" class="flex -mx-1">
-      <ui-btn color="info" class="flex items-center justify-center flex-grow mx-1" :padding-x="4" @click="$emit('open', readAlongFile)">
-        <span class="material-symbols text-2xl">chrome_reader_mode</span>
-        <span class="px-2 text-sm">Read along</span>
-      </ui-btn>
-      <ui-btn v-if="workerUrl && !activeJob" color="primary" class="flex items-center justify-center mx-1" :padding-x="2" :loading="starting" @click="rebuild">
-        <span class="material-symbols text-2xl">refresh</span>
-      </ui-btn>
-    </div>
-
-    <!-- being built -->
-    <div v-if="activeJob" class="px-4 py-3 bg-primary rounded-md" :class="readAlongFile ? 'mt-2' : ''">
+  <div v-if="activeJob || message" class="mt-3">
+    <!-- actively building -->
+    <div v-if="activeJob" class="px-4 py-3 bg-primary rounded-md">
       <div class="flex items-center">
         <p class="text-sm flex-grow">{{ activeJob.status === 'queued' ? 'Read-along queued' : `Building read-along: ${stageLabel}` }}</p>
         <p class="text-sm font-mono">{{ Math.round((activeJob.progress || 0) * 100) }}%</p>
-        <button class="flex ml-3" @click="cancel"><span class="material-symbols text-xl">close</span></button>
+        <button type="button" class="flex ml-3" @click="cancel"><span class="material-symbols text-xl">close</span></button>
       </div>
       <div class="w-full h-1 bg-white/10 rounded mt-2 overflow-hidden">
         <div class="h-full bg-success transition-all" :style="{ width: Math.round((activeJob.progress || 0) * 100) + '%' }" />
       </div>
     </div>
-
-    <!-- can be built -->
-    <ui-btn v-else-if="!readAlongFile" color="primary" class="flex items-center justify-center w-full" :padding-x="4" :loading="starting" @click="build">
-      <span class="material-symbols text-2xl">auto_stories</span>
-      <span class="px-2 text-sm">Create read-along</span>
-    </ui-btn>
 
     <p v-if="message" class="text-xs mt-2" :class="messageIsError ? 'text-error' : 'text-fg-muted'">{{ message }}</p>
   </div>
@@ -70,15 +53,30 @@ export default {
       if (stage === 'align') return 'matching text'
       if (stage === 'write') return 'saving'
       return 'starting'
+    },
+    statusSummary() {
+      return {
+        hasWorker: Boolean(this.workerUrl),
+        hasReadAlong: Boolean(this.readAlongFile),
+        canBuild: Boolean(this.workerUrl && this.canBuild),
+        active: Boolean(this.activeJob || this.starting)
+      }
     }
   },
   watch: {
     readAlongFile(file) {
       if (file && this.job?.status === 'done') this.message = ''
+    },
+    statusSummary: {
+      immediate: true,
+      handler(val) {
+        this.$emit('state', val)
+      }
     }
   },
   methods: {
     async build(force = false) {
+      if (this.starting || this.activeJob) return
       this.starting = true
       this.message = ''
       try {
@@ -97,7 +95,6 @@ export default {
       if (!this.job) return
       try {
         const job = await this.$readAlong.cancelJob(this.job.id)
-        // a running job stops a moment later; don't wait for the next poll to show it
         clearTimeout(this.pollTimer)
         this.job = { ...job, status: 'cancelled' }
         this.message = ''
@@ -137,7 +134,6 @@ export default {
       if (!this.workerUrl || !this.canBuild) return
       try {
         const job = await this.$readAlong.latestJob(this.libraryItem.id)
-        // only resume showing jobs that are still going, or failed ones
         if (job && ['queued', 'running', 'failed'].includes(job.status)) {
           this.job = job
           this.poll()
