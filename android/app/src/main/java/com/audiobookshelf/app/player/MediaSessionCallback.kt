@@ -176,6 +176,10 @@ class MediaSessionCallback(var playerNotificationService:PlayerNotificationServi
         when (keyEvent.keyCode) {
           KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
             Log.d(tag, "handleCallMediaButton: Media Play/Pause")
+            if (playerNotificationService.isVoiceActive()) {
+              playerNotificationService.cancelVoice()
+              return true
+            }
 
             // TODO: Play/pause event sent from widget when app is closed. Currently the service gets destroyed before anything can happen
 //            if (playerNotificationService.currentPlaybackSession == null && DeviceManager.deviceData.lastPlaybackSession != null) {
@@ -218,6 +222,10 @@ class MediaSessionCallback(var playerNotificationService:PlayerNotificationServi
         when (keyEvent.keyCode) {
           KeyEvent.KEYCODE_HEADSETHOOK -> {
             Log.d(tag, "handleCallMediaButton: Headset Hook")
+            if (playerNotificationService.isVoiceActive()) {
+              playerNotificationService.cancelVoice()
+              return true
+            }
             if (0 == mediaButtonClickCount) {
               if (playerNotificationService.mPlayer.isPlaying)
                 playerNotificationService.pause()
@@ -228,6 +236,10 @@ class MediaSessionCallback(var playerNotificationService:PlayerNotificationServi
           }
           KeyEvent.KEYCODE_MEDIA_PLAY -> {
             Log.d(tag, "handleCallMediaButton: Media Play")
+            if (playerNotificationService.isVoiceActive()) {
+              playerNotificationService.cancelVoice()
+              return true
+            }
             if (0 == mediaButtonClickCount) {
               playerNotificationService.play()
             }
@@ -235,6 +247,10 @@ class MediaSessionCallback(var playerNotificationService:PlayerNotificationServi
           }
           KeyEvent.KEYCODE_MEDIA_PAUSE -> {
             Log.d(tag, "handleCallMediaButton: Media Pause")
+            if (playerNotificationService.isVoiceActive()) {
+              playerNotificationService.cancelVoice()
+              return true
+            }
             if (0 == mediaButtonClickCount) playerNotificationService.pause()
             handleMediaButtonClickCount()
           }
@@ -245,6 +261,10 @@ class MediaSessionCallback(var playerNotificationService:PlayerNotificationServi
             playerNotificationService.jumpBackward()
           }
           KeyEvent.KEYCODE_MEDIA_STOP -> {
+            if (playerNotificationService.isVoiceActive()) {
+              playerNotificationService.cancelVoice()
+              return true
+            }
             playerNotificationService.pause()
           }
           else -> {

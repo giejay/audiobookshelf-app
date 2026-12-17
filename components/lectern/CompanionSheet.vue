@@ -222,7 +222,7 @@
 
         <!-- ASK TAB -->
         <div v-else-if="activeTab === 'ask'" class="flex-1 min-h-0 flex flex-col">
-          <div class="flex-1 min-h-0 overflow-y-auto space-y-3 pb-3">
+          <div ref="askScroll" class="flex-1 min-h-0 overflow-y-auto space-y-3 pb-3">
             <!-- Quoted selection context -->
             <div v-if="askSelection && askSelection.text" class="rounded-xl border border-amber-400/30 bg-amber-500/10 p-3 space-y-2">
               <div class="flex items-start justify-between gap-2">
@@ -379,6 +379,7 @@ export default {
       length: 'short',
       speaking: false,
       speakingId: null,
+      usingServerTts: false,
       pollTimer: null,
       ttsListener: null,
       voiceState: 'idle',
@@ -590,6 +591,7 @@ export default {
           warning: res.warning || null,
           language: res.language || lang
         })
+        this.scrollAskToBottom()
       } catch (err) {
         if (seq !== this.askSeq || !this.show) return
         // Remove the unanswered user bubble so retries don't send orphan turns in history
@@ -599,6 +601,12 @@ export default {
       } finally {
         if (seq === this.askSeq) this.askLoading = false
       }
+    },
+    scrollAskToBottom() {
+      this.$nextTick(() => {
+        const el = this.$refs.askScroll
+        if (el) el.scrollTop = el.scrollHeight
+      })
     },
     async toggleSheetVoiceAsk() {
       if (this.voiceState === 'listening') {
@@ -619,6 +627,8 @@ export default {
         }
         await AbsVoice.startVoiceAsk({
           itemId: this.itemId,
+          sentence: this.position?.sentence || undefined,
+          cfi: this.position?.cfi || undefined,
           time: Number.isFinite(Number(this.position?.time)) ? Number(this.position.time) : undefined,
           fraction: Number.isFinite(Number(this.position?.fraction))
             ? Number(this.position.fraction)
@@ -647,15 +657,23 @@ export default {
 
       // Prefer configured server TTS (Piper / Kokoro / OpenAI) on Android; fall back to device TTS
       if (this.aiStatus?.voice?.tts && this.$platform === 'android') {
+        this.usingServerTts = true
         try {
-          await AbsVoice.speakServer({ text, lang: resolvedLang })
+          const res = await AbsVoice.speakServer({ text, lang: resolvedLang })
+          if (res?.cancelled) {
+            this.usingServerTts = false
+            return
+          }
           return
         } catch {
-          // fall through to on-device TTS
+          this.usingServerTts = false
+          // Only fall back to device TTS if the user didn't tap Stop while fetching
+          if (!this.speaking || this.speakingId !== id) return
         }
       }
 
       try {
+        this.usingServerTts = false
         this.speaking = true
         this.speakingId = id
         await AbsTts.speak({ text, lang: resolvedLang })
@@ -774,6 +792,7 @@ export default {
       if (this.speaking || this.speakingId) {
         this.speaking = false
         this.speakingId = null
+        this.usingServerTts = false
         AbsTts.stop().catch(() => {})
         if (this.voiceMode === 'speak' && this.voiceState !== 'idle') {
           AbsVoice.stopVoice().catch(() => {})
@@ -815,9 +834,12 @@ export default {
         this.voiceStateListener = await AbsVoice.addListener('onVoiceState', ({ state, mode }) => {
           this.voiceState = state || 'idle'
           this.voiceMode = mode || ''
-          if (mode === 'speak' || (!mode && state === 'idle' && this.speaking)) {
+          if (this.usingServerTts && (mode === 'speak' || (!mode && state === 'idle'))) {
             this.speaking = state === 'speaking'
-            if (state === 'idle') this.speakingId = null
+            if (state === 'idle') {
+              this.speakingId = null
+              this.usingServerTts = false
+            }
           }
         })
         this.voiceResultListener = await AbsVoice.addListener('onVoiceResult', ({ mode, transcript, answer, language }) => {
@@ -828,6 +850,7 @@ export default {
           if (answer) {
             this.askMessages.push({ role: 'assistant', content: answer, language: language || 'en' })
           }
+          if (transcript || answer) this.scrollAskToBottom()
         })
         this.voiceErrorListener = await AbsVoice.addListener('onVoiceError', ({ mode, message }) => {
           if (!this.show || mode !== 'ask') return

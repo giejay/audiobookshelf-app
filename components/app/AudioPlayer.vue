@@ -50,7 +50,7 @@
       </div>
 
       <!-- Live voice status pill -->
-      <div v-if="voiceState !== 'idle' && voiceMode !== 'speak'" class="top-16 left-0 right-0 absolute flex justify-center z-40 pointer-events-auto">
+      <div v-if="voiceState !== 'idle' && voiceMode !== 'speak' && !showLecternModal" class="top-16 left-0 right-0 absolute flex justify-center z-40 pointer-events-auto">
         <button
           type="button"
           class="px-3.5 py-1.5 rounded-full text-xs font-medium bg-black/75 text-white border border-amber-400/40 shadow-lg flex items-center gap-2"

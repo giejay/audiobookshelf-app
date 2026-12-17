@@ -27,6 +27,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
@@ -143,6 +144,20 @@ class VoiceCompanionManager(private val service: PlayerNotificationService) {
 
   fun isWorkerConfigured(): Boolean = !readWorkerUrl().isNullOrEmpty()
 
+  private fun readPrefFlag(key: String, defaultValue: Boolean): Boolean {
+    return try {
+      val prefs = service.getSharedPreferences("CapacitorStorage", Context.MODE_PRIVATE)
+      val raw = prefs.getString(key, null) ?: return defaultValue
+      raw == "true"
+    } catch (_: Exception) {
+      defaultValue
+    }
+  }
+
+  fun isAskActionEnabled(): Boolean = isWorkerConfigured() && readPrefFlag("lecternVoiceSttEnabled", true)
+
+  fun isRecapActionEnabled(): Boolean = isWorkerConfigured() && readPrefFlag("lecternRecapEnabled", true)
+
   fun hasMicPermission(): Boolean {
     return ContextCompat.checkSelfPermission(
       service,
@@ -223,6 +238,8 @@ class VoiceCompanionManager(private val service: PlayerNotificationService) {
    */
   fun startVoiceAsk(
     itemIdOverride: String? = null,
+    sentenceOverride: String? = null,
+    cfiOverride: String? = null,
     timeSecOverride: Double? = null,
     fractionOverride: Double? = null,
     autoResume: Boolean = true
@@ -244,7 +261,7 @@ class VoiceCompanionManager(private val service: PlayerNotificationService) {
       var focusHeld = false
       var handledError = false
       try {
-        val snapshot = capturePlaybackSnapshot(itemIdOverride, timeSecOverride, fractionOverride)
+        val snapshot = capturePlaybackSnapshot(itemIdOverride, sentenceOverride, cfiOverride, timeSecOverride, fractionOverride)
         if (snapshot == null) {
           handledError = true
           speakErrorAndFinish(myToken, "ask", "No audiobook is currently open.", false, 0L)
@@ -293,7 +310,7 @@ class VoiceCompanionManager(private val service: PlayerNotificationService) {
 
         // Send audio to sidecar
         val uiLang = readUiLanguage()
-        val query = buildPositionQuery(snapshot.timeSec, snapshot.fraction, uiLang)
+        val query = buildPositionQuery(snapshot.sentence, snapshot.cfi, snapshot.timeSec, snapshot.fraction, uiLang)
         val url = "$workerUrl/items/${URLEncoder.encode(snapshot.itemId, "UTF-8")}/voice/ask?$query"
         val request = Request.Builder()
           .url(url)
@@ -307,6 +324,9 @@ class VoiceCompanionManager(private val service: PlayerNotificationService) {
       } catch (e: CancellationException) {
         throw e
       } catch (e: Exception) {
+        if (myToken != sessionToken || !currentCoroutineContext().isActive || activeCall?.isCanceled() == true) {
+          throw CancellationException("Canceled")
+        }
         Log.e(TAG, "Voice Ask failed", e)
         val msg = e.message?.takeIf { it.isNotBlank() } ?: "Sorry, something went wrong."
         listener?.onError("ask", msg)
@@ -334,6 +354,8 @@ class VoiceCompanionManager(private val service: PlayerNotificationService) {
    */
   fun startVoiceRecap(
     itemIdOverride: String? = null,
+    sentenceOverride: String? = null,
+    cfiOverride: String? = null,
     timeSecOverride: Double? = null,
     fractionOverride: Double? = null,
     length: String = "short",
@@ -351,7 +373,7 @@ class VoiceCompanionManager(private val service: PlayerNotificationService) {
       var focusHeld = false
       var handledError = false
       try {
-        val snapshot = capturePlaybackSnapshot(itemIdOverride, timeSecOverride, fractionOverride)
+        val snapshot = capturePlaybackSnapshot(itemIdOverride, sentenceOverride, cfiOverride, timeSecOverride, fractionOverride)
         if (snapshot == null) {
           handledError = true
           speakErrorAndFinish(myToken, "recap", "No audiobook is currently open.", false, 0L)
@@ -377,7 +399,7 @@ class VoiceCompanionManager(private val service: PlayerNotificationService) {
         updateState(State.THINKING, "recap")
 
         val uiLang = readUiLanguage()
-        val query = buildPositionQuery(snapshot.timeSec, snapshot.fraction, uiLang) +
+        val query = buildPositionQuery(snapshot.sentence, snapshot.cfi, snapshot.timeSec, snapshot.fraction, uiLang) +
           "&length=${URLEncoder.encode(length, "UTF-8")}"
         val url = "$workerUrl/items/${URLEncoder.encode(snapshot.itemId, "UTF-8")}/voice/recap?$query"
         val request = Request.Builder()
@@ -392,6 +414,9 @@ class VoiceCompanionManager(private val service: PlayerNotificationService) {
       } catch (e: CancellationException) {
         throw e
       } catch (e: Exception) {
+        if (myToken != sessionToken || !currentCoroutineContext().isActive || activeCall?.isCanceled() == true) {
+          throw CancellationException("Canceled")
+        }
         Log.e(TAG, "Voice Recap failed", e)
         val msg = e.message?.takeIf { it.isNotBlank() } ?: "Sorry, couldn't load recap."
         listener?.onError("recap", msg)
@@ -421,6 +446,7 @@ class VoiceCompanionManager(private val service: PlayerNotificationService) {
     text: String,
     lang: String?,
     onSuccess: () -> Unit,
+    onCancelled: () -> Unit = {},
     onError: (String) -> Unit
   ) {
     val clean = text.trim()
@@ -469,8 +495,13 @@ class VoiceCompanionManager(private val service: PlayerNotificationService) {
         onSuccess()
         playMp3Bytes(audioBytes)
       } catch (e: CancellationException) {
+        onCancelled()
         throw e
       } catch (e: Exception) {
+        if (myToken != sessionToken || !currentCoroutineContext().isActive || activeCall?.isCanceled() == true) {
+          onCancelled()
+          throw CancellationException("Canceled")
+        }
         Log.w(TAG, "speakWithServerTts failed: ${e.message}")
         onError(e.message ?: "Server TTS failed")
       } finally {
@@ -543,12 +574,16 @@ class VoiceCompanionManager(private val service: PlayerNotificationService) {
     val itemId: String,
     val wasPlaying: Boolean,
     val currentTimeMs: Long,
+    val sentence: String?,
+    val cfi: String?,
     val timeSec: Double?,
     val fraction: Double?
   )
 
   private suspend fun capturePlaybackSnapshot(
     itemIdOverride: String?,
+    sentenceOverride: String?,
+    cfiOverride: String?,
     timeSecOverride: Double?,
     fractionOverride: Double?
   ): PlaybackSnapshot? = withContext(Dispatchers.Main) {
@@ -557,11 +592,20 @@ class VoiceCompanionManager(private val service: PlayerNotificationService) {
     val wasPlaying = try { service.currentPlayer.isPlaying } catch (_: Exception) { false }
     val currentTimeMs = try { service.getCurrentTime() } catch (_: Exception) { 0L }
     val durationMs = try { service.getDuration() } catch (_: Exception) { 0L }
-    val timeSec = timeSecOverride ?: if (currentTimeMs > 0L) currentTimeMs / 1000.0 else null
-    val fraction = fractionOverride ?: if (durationMs > 0L) {
+    val cleanSentence = sentenceOverride?.takeIf { it.isNotBlank() }
+    val cleanCfi = cfiOverride?.takeIf { it.isNotBlank() }
+    val hasExplicitPos = cleanSentence != null || cleanCfi != null || timeSecOverride != null || fractionOverride != null
+    val timeSec = if (hasExplicitPos) {
+      timeSecOverride
+    } else {
+      if (currentTimeMs > 0L) currentTimeMs / 1000.0 else null
+    }
+    val fraction = if (hasExplicitPos) {
+      fractionOverride?.coerceIn(0.0, 1.0)
+    } else if (durationMs > 0L) {
       (currentTimeMs.toDouble() / durationMs.toDouble()).coerceIn(0.0, 1.0)
     } else null
-    PlaybackSnapshot(session, itemId, wasPlaying, currentTimeMs, timeSec, fraction)
+    PlaybackSnapshot(session, itemId, wasPlaying, currentTimeMs, cleanSentence, cleanCfi, timeSec, fraction)
   }
 
   private suspend fun resumeAudiobookWithRewind(savedTimeMs: Long) {
@@ -576,8 +620,14 @@ class VoiceCompanionManager(private val service: PlayerNotificationService) {
     }
   }
 
-  private fun buildPositionQuery(timeSec: Double?, fraction: Double?, lang: String): String {
+  private fun buildPositionQuery(sentence: String?, cfi: String?, timeSec: Double?, fraction: Double?, lang: String): String {
     val parts = mutableListOf<String>()
+    if (!sentence.isNullOrBlank()) {
+      parts.add("sentence=${URLEncoder.encode(sentence, "UTF-8")}")
+    }
+    if (!cfi.isNullOrBlank()) {
+      parts.add("cfi=${URLEncoder.encode(cfi, "UTF-8")}")
+    }
     if (timeSec != null && timeSec >= 0.0) {
       parts.add("time=${String.format(Locale.US, "%.2f", timeSec)}")
     }
@@ -629,39 +679,50 @@ class VoiceCompanionManager(private val service: PlayerNotificationService) {
 
   // --- Bluetooth SCO routing ---
 
+  private data class BtMicState(val enabled: Boolean, val previousMode: Int)
+
   @Suppress("DEPRECATION")
-  private suspend fun enableBluetoothMicIfAvailable(): Boolean {
+  private suspend fun enableBluetoothMicIfAvailable(): BtMicState {
+    val prevMode = try { audioManager.mode } catch (_: Exception) { AudioManager.MODE_NORMAL }
     return try {
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
         val btDevice = audioManager.availableCommunicationDevices.firstOrNull {
           it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO || it.type == AudioDeviceInfo.TYPE_BLE_HEADSET
         }
         if (btDevice != null) {
+          audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
           val ok = audioManager.setCommunicationDevice(btDevice)
-          if (ok) delay(250)
-          ok
+          if (ok) {
+            delay(250)
+            BtMicState(true, prevMode)
+          } else {
+            audioManager.mode = prevMode
+            BtMicState(false, prevMode)
+          }
         } else {
-          false
+          BtMicState(false, prevMode)
         }
       } else {
         if (audioManager.isBluetoothScoAvailableOffCall && audioManager.isBluetoothA2dpOn) {
+          audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
           audioManager.startBluetoothSco()
           audioManager.isBluetoothScoOn = true
           delay(350)
-          true
+          BtMicState(true, prevMode)
         } else {
-          false
+          BtMicState(false, prevMode)
         }
       }
     } catch (e: Exception) {
       Log.w(TAG, "Bluetooth mic routing skipped: ${e.message}")
-      false
+      try { audioManager.mode = prevMode } catch (_: Exception) {}
+      BtMicState(false, prevMode)
     }
   }
 
   @Suppress("DEPRECATION")
-  private suspend fun disableBluetoothMic(wasEnabled: Boolean) {
-    if (!wasEnabled) return
+  private suspend fun disableBluetoothMic(btState: BtMicState) {
+    if (!btState.enabled) return
     try {
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
         audioManager.clearCommunicationDevice()
@@ -669,6 +730,7 @@ class VoiceCompanionManager(private val service: PlayerNotificationService) {
         audioManager.isBluetoothScoOn = false
         audioManager.stopBluetoothSco()
       }
+      audioManager.mode = btState.previousMode
       // Give Bluetooth stack a moment to switch back from HFP to A2DP before TTS playback
       delay(220)
     } catch (e: Exception) {
@@ -681,7 +743,7 @@ class VoiceCompanionManager(private val service: PlayerNotificationService) {
   @SuppressLint("MissingPermission")
   private suspend fun captureQuestionWav(): ByteArray? {
     setMicrophoneForegroundType(true)
-    val btEnabled = enableBluetoothMicIfAvailable()
+    val btState = enableBluetoothMicIfAvailable()
     var recorder: AudioRecord? = null
 
     try {
@@ -770,8 +832,10 @@ class VoiceCompanionManager(private val service: PlayerNotificationService) {
     } finally {
       try { recorder?.stop() } catch (_: Exception) {}
       try { recorder?.release() } catch (_: Exception) {}
-      disableBluetoothMic(btEnabled)
-      setMicrophoneForegroundType(false)
+      withContext(NonCancellable) {
+        disableBluetoothMic(btState)
+        setMicrophoneForegroundType(false)
+      }
     }
   }
 

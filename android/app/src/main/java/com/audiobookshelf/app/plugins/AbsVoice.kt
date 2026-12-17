@@ -120,11 +120,15 @@ class AbsVoice : Plugin() {
       return
     }
     val itemId = call.getString("itemId")?.takeIf { it.isNotBlank() }
+    val sentence = call.getString("sentence")?.takeIf { it.isNotBlank() }
+    val cfi = call.getString("cfi")?.takeIf { it.isNotBlank() }
     val time = call.getDouble("time")
     val fraction = call.getDouble("fraction")
     val autoResume = call.getBoolean("autoResume", true) ?: true
     mgr.startVoiceAsk(
       itemIdOverride = itemId,
+      sentenceOverride = sentence,
+      cfiOverride = cfi,
       timeSecOverride = time,
       fractionOverride = fraction,
       autoResume = autoResume
@@ -140,12 +144,16 @@ class AbsVoice : Plugin() {
       return
     }
     val itemId = call.getString("itemId")?.takeIf { it.isNotBlank() }
+    val sentence = call.getString("sentence")?.takeIf { it.isNotBlank() }
+    val cfi = call.getString("cfi")?.takeIf { it.isNotBlank() }
     val time = call.getDouble("time")
     val fraction = call.getDouble("fraction")
     val length = call.getString("length") ?: "short"
     val autoResume = call.getBoolean("autoResume", true) ?: true
     mgr.startVoiceRecap(
       itemIdOverride = itemId,
+      sentenceOverride = sentence,
+      cfiOverride = cfi,
       timeSecOverride = time,
       fractionOverride = fraction,
       length = length,
@@ -180,20 +188,36 @@ class AbsVoice : Plugin() {
       return
     }
     var settled = false
+    val settleLock = Any()
+    fun settle(block: () -> Unit) {
+      val run = synchronized(settleLock) {
+        if (settled) false
+        else {
+          settled = true
+          true
+        }
+      }
+      if (run) block()
+    }
     mgr.speakWithServerTts(
       text = text,
       lang = lang,
       onSuccess = {
-        if (!settled) {
-          settled = true
-          call.resolve()
+        settle {
+          val ret = JSObject()
+          ret.put("cancelled", false)
+          call.resolve(ret)
+        }
+      },
+      onCancelled = {
+        settle {
+          val ret = JSObject()
+          ret.put("cancelled", true)
+          call.resolve(ret)
         }
       },
       onError = { err ->
-        if (!settled) {
-          settled = true
-          call.reject(err)
-        }
+        settle { call.reject(err) }
       }
     )
   }

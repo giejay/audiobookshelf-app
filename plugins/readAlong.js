@@ -5,9 +5,25 @@
 
 import { CapacitorHttp } from '@capacitor/core'
 import { Preferences } from '@capacitor/preferences'
+import { AbsVoice } from '@/plugins/capacitor'
 
 export const READALONG_SUFFIX = '.readaloud.epub'
 const WORKER_URL_KEY = 'readAlongWorkerUrl'
+const VOICE_STT_KEY = 'lecternVoiceSttEnabled'
+const RECAP_ENABLED_KEY = 'lecternRecapEnabled'
+
+async function syncVoiceFlags(status) {
+  try {
+    if (!status) {
+      await Preferences.remove({ key: VOICE_STT_KEY })
+      await Preferences.remove({ key: RECAP_ENABLED_KEY })
+    } else {
+      await Preferences.set({ key: VOICE_STT_KEY, value: status?.voice?.stt ? 'true' : 'false' })
+      await Preferences.set({ key: RECAP_ENABLED_KEY, value: status?.features?.recap ? 'true' : 'false' })
+    }
+    AbsVoice.refreshAutoActions().catch(() => {})
+  } catch {}
+}
 
 /** Whether an ebook file (server or downloaded) is a read-along epub. */
 export function isReadAlongFile(file) {
@@ -37,7 +53,10 @@ export default function ({ store, $nativeHttp }, inject) {
       aiStatusCache = null
       aiStatusFetchedAt = 0
       if (workerUrl) await Preferences.set({ key: WORKER_URL_KEY, value: workerUrl })
-      else await Preferences.remove({ key: WORKER_URL_KEY })
+      else {
+        await Preferences.remove({ key: WORKER_URL_KEY })
+        await syncVoiceFlags(null)
+      }
       return workerUrl
     },
 
@@ -108,8 +127,10 @@ export default function ({ store, $nativeHttp }, inject) {
     cancelJob(jobId) {
       return this.request('DELETE', `/jobs/${encodeURIComponent(jobId)}`)
     },
-    aiStatus() {
-      return this.request('GET', '/ai/status')
+    async aiStatus() {
+      const status = await this.request('GET', '/ai/status')
+      await syncVoiceFlags(status)
+      return status
     },
     /** Cached AI status (60 s TTL); returns null if no sidecar URL is configured. */
     async getAiStatus(force = false) {

@@ -603,9 +603,13 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
               )
       )
     }
-    if (playbackSession.mediaType == "book" && this::voiceCompanionManager.isInitialized && voiceCompanionManager.isWorkerConfigured()) {
-      customActionProviders.add(LecternAskCustomActionProvider())
-      customActionProviders.add(LecternRecapCustomActionProvider())
+    if (playbackSession.mediaType == "book" && this::voiceCompanionManager.isInitialized) {
+      if (voiceCompanionManager.isAskActionEnabled()) {
+        customActionProviders.add(LecternAskCustomActionProvider())
+      }
+      if (voiceCompanionManager.isRecapActionEnabled()) {
+        customActionProviders.add(LecternRecapCustomActionProvider())
+      }
     }
     mediaSessionConnector.setCustomActionProviders(*customActionProviders.toTypedArray())
   }

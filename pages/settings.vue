@@ -507,6 +507,7 @@ export default {
       try {
         // /jobs needs a valid token, so this checks the address and the login together
         await this.$readAlong.request('GET', '/jobs?itemId=none')
+        await this.$readAlong.getAiStatus(true).catch(() => {})
         this.readAlongStatus = { ok: true, message: 'Connected' }
       } catch (error) {
         this.readAlongStatus = { ok: false, message: error.message }
