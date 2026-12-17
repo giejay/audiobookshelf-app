@@ -294,7 +294,7 @@ export default {
       this.updateScreenSize()
       this.$store.commit('setPlayerFullscreen', !!val)
       document.querySelector('body').style.backgroundColor = this.showFullscreen ? this.coverRgb : ''
-      if (val) this.checkLecternForSession()
+      if (val) this.checkLecternForSession(true)
     },
     serverLibraryItemId: {
       immediate: true,
@@ -625,7 +625,7 @@ export default {
         this.pendingExpandTimer = null
       }, 10000)
     },
-    async checkLecternForSession() {
+    async checkLecternForSession(force = false) {
       this.loadSessionFullLibraryItem()
       this.hasLecternWorker = Boolean(await this.$readAlong.getWorkerUrl())
       if (!this.hasLecternWorker || this.isPodcast || !this.serverLibraryItemId) return
@@ -636,7 +636,7 @@ export default {
       const frac = this.totalDuration > 0 ? this.currentTime / this.totalDuration : Number(progress?.progress) || 0
       this.lecternProgress = frac || null
 
-      const status = await this.$readAlong.getAiStatus()
+      const status = await this.$readAlong.getAiStatus(force)
       this.hasLecternVoice = Boolean(status?.voice?.stt)
       const minDays = status?.recapAfterDays ?? 3
       const refTime = this.lecternLastReadAt || lastUpdate

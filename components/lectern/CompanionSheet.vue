@@ -316,21 +316,30 @@
 
           <!-- Input bar pinned at bottom of Ask tab -->
           <form class="flex items-center gap-2 pt-2 border-t border-fg/10 flex-none" @submit.prevent="submitFreeQuestion">
-            <button
-              v-if="canVoiceAsk"
-              type="button"
-              class="p-2 rounded-xl border flex items-center justify-center flex-none"
-              :class="voiceState === 'listening' ? 'bg-error/20 border-error/50 text-error animate-pulse' : voiceAskActive ? 'bg-amber-500/20 border-amber-400/50 text-amber-300' : 'border-fg/15 bg-fg/5 text-fg-muted'"
-              @click="toggleSheetVoiceAsk"
-            >
-              <span class="material-symbols text-xl leading-none">{{ voiceState === 'speaking' ? 'stop' : 'mic' }}</span>
-            </button>
             <input
               v-model="askInput"
               type="text"
               placeholder="Ask about the book so far…"
               class="flex-1 rounded-xl border border-fg/15 bg-fg/5 px-3 py-2 text-sm text-fg placeholder:text-fg-muted focus:outline-none focus:border-amber-400/60"
             />
+            <button
+              v-if="isAndroid"
+              type="button"
+              aria-label="Ask by voice"
+              class="p-2 rounded-xl border flex items-center justify-center flex-none"
+              :class="
+                voiceState === 'listening'
+                  ? 'bg-error/20 border-error/50 text-error animate-pulse'
+                  : voiceAskActive
+                    ? 'bg-amber-500/20 border-amber-400/50 text-amber-300'
+                    : canVoiceAsk
+                      ? 'border-fg/15 bg-fg/5 text-fg'
+                      : 'border-fg/15 bg-fg/5 text-fg-muted opacity-45'
+              "
+              @click="toggleSheetVoiceAsk"
+            >
+              <span class="material-symbols text-xl leading-none">{{ voiceState === 'speaking' ? 'stop' : 'mic' }}</span>
+            </button>
             <button
               type="submit"
               :disabled="askLoading || voiceAskActive || !askInput.trim()"
@@ -439,8 +448,11 @@ export default {
       const t = (this.askSelection?.text || '').trim()
       return Boolean(t && !/\s/.test(t))
     },
+    isAndroid() {
+      return this.$platform === 'android'
+    },
     canVoiceAsk() {
-      return Boolean(this.aiStatus?.voice?.stt) && this.$platform === 'android'
+      return Boolean(this.aiStatus?.voice?.stt) && this.isAndroid
     },
     voiceAskActive() {
       return this.voiceMode === 'ask' && this.voiceState !== 'idle'
@@ -615,6 +627,10 @@ export default {
       }
       if (this.voiceState !== 'idle') {
         await AbsVoice.stopVoice().catch(() => {})
+        return
+      }
+      if (!this.canVoiceAsk) {
+        this.askError = 'Voice input needs Speech-to-Text (STT) configured in your Lectern server (Settings → AI → Voice).'
         return
       }
       this.askError = null
