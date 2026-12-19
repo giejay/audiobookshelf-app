@@ -23,6 +23,7 @@ import android.util.Log
 import androidx.core.content.ContextCompat
 import com.audiobookshelf.app.data.PlaybackSession
 import com.audiobookshelf.app.device.DeviceManager
+import com.audiobookshelf.app.plugins.AbsLogger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -75,6 +76,8 @@ import kotlin.math.sqrt
 class VoiceCompanionManager(private val service: PlayerNotificationService) {
   companion object {
     private const val TAG = "VoiceCompanionManager"
+    /** Tag for entries in the app's Logs page (AbsLogger), so the flow can be followed on the phone. */
+    private const val LOG_TAG = "Lectern"
     private const val SAMPLE_RATE = 16000
     private const val REWIND_ON_RESUME_MS = 4000L
     private const val CALIBRATION_MS = 300L
@@ -83,6 +86,9 @@ class VoiceCompanionManager(private val service: PlayerNotificationService) {
     private const val MAX_RECORD_MS = 15000L
     private const val MIN_SPEECH_MS = 250L
     private const val CHUNK_MS = 40
+    private const val PROGRESS_POLL_MS = 1000L
+    /** Stop polling after this many 404s in a row (a worker without the progress endpoint). */
+    private const val PROGRESS_MAX_MISSES = 5
   }
 
   enum class State(val wireName: String) {
@@ -122,6 +128,18 @@ class VoiceCompanionManager(private val service: PlayerNotificationService) {
   @Volatile
   private var sessionToken = 0L
 
+  /** `X-Lectern-Status` of the last voice response ("ready" / "preparing"), shown in the car status line. */
+  @Volatile
+  private var lastServerStatus: String? = null
+
+  /** What the worker's speech-to-text heard for the last Voice Ask, shown on the car screen. */
+  @Volatile
+  private var lastTranscript: String? = null
+
+  /** When the current voice session started, for elapsed-time log lines. */
+  @Volatile
+  private var sessionStartMs = 0L
+
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
   private val mainHandler = Handler(Looper.getMainLooper())
   private val audioManager by lazy {
@@ -132,6 +150,12 @@ class VoiceCompanionManager(private val service: PlayerNotificationService) {
     .connectTimeout(15, TimeUnit.SECONDS)
     .writeTimeout(30, TimeUnit.SECONDS)
     .readTimeout(60, TimeUnit.SECONDS)
+    .build()
+
+  /** Short timeouts for the progress polls, which must never hold up the real request. */
+  private val progressClient = httpClient.newBuilder()
+    .connectTimeout(3, TimeUnit.SECONDS)
+    .readTimeout(3, TimeUnit.SECONDS)
     .build()
 
   private var activeJob: Job? = null
@@ -195,10 +219,44 @@ class VoiceCompanionManager(private val service: PlayerNotificationService) {
   }
 
   private fun updateState(newState: State, mode: String = activeMode, detail: String? = null) {
+    val previous = state
     state = newState
     activeMode = if (newState == State.IDLE) "" else mode
+    if (previous != newState) {
+      logInfo("state ${previous.wireName} -> ${newState.wireName} (mode=$mode${elapsedSuffix()})")
+    }
     listener?.onStateChanged(newState, mode, detail)
+    // Independent of the WebView listener: drives the Android Auto / notification status line.
+    try {
+      service.onVoiceStateChanged(newState, mode, lastServerStatus, lastTranscript)
+    } catch (e: Exception) {
+      Log.w(TAG, "onVoiceStateChanged failed: ${e.message}")
+    }
   }
+
+  private fun reportError(mode: String, message: String) {
+    logError("$mode failed: $message${elapsedSuffix()}")
+    listener?.onError(mode, message)
+    try {
+      service.onVoiceError(mode, message)
+    } catch (_: Exception) {}
+  }
+
+  private fun elapsedSuffix(): String {
+    val start = sessionStartMs
+    return if (start > 0L) ", ${System.currentTimeMillis() - start} ms" else ""
+  }
+
+  private fun logInfo(message: String) {
+    try { AbsLogger.info(LOG_TAG, message) } catch (_: Exception) { Log.i(TAG, message) }
+  }
+
+  private fun logError(message: String) {
+    try { AbsLogger.error(LOG_TAG, message) } catch (_: Exception) { Log.e(TAG, message) }
+  }
+
+  /** Worker URL without query string, so log lines don't carry the spoken sentence. */
+  private fun redactUrl(url: String): String = url.substringBefore('?')
 
   /** Stop recording early (e.g., user tapped the mic button again while speaking in-app). */
   fun finishListeningEarly() {
@@ -210,6 +268,7 @@ class VoiceCompanionManager(private val service: PlayerNotificationService) {
   /** Immediately cancels any in-progress listening, network call, or spoken playback. */
   fun cancel() {
     Log.d(TAG, "cancel() called (state=$state)")
+    if (state != State.IDLE) logInfo("cancel requested (state=${state.wireName}, mode=$activeMode${elapsedSuffix()})")
     sessionToken++
     stopRecordingRequested = true
     try { activeCall?.cancel() } catch (_: Exception) {}
@@ -255,6 +314,10 @@ class VoiceCompanionManager(private val service: PlayerNotificationService) {
 
     stopRecordingRequested = false
     val myToken = ++sessionToken
+    sessionStartMs = System.currentTimeMillis()
+    lastServerStatus = null
+    lastTranscript = null
+    logInfo("Voice Ask started")
     activeJob = scope.launch {
       var wasPlaying = false
       var savedTimeMs = 0L
@@ -274,6 +337,7 @@ class VoiceCompanionManager(private val service: PlayerNotificationService) {
         val token = readAuthToken(snapshot.session)
         if (workerUrl.isNullOrEmpty() || token.isEmpty()) {
           handledError = true
+          logError("ask: worker URL set=${!workerUrl.isNullOrEmpty()}, token present=${token.isNotEmpty()}")
           speakErrorAndFinish(myToken, "ask", "Lectern server is not configured.", autoResume && wasPlaying, savedTimeMs)
           return@launch
         }
@@ -301,7 +365,7 @@ class VoiceCompanionManager(private val service: PlayerNotificationService) {
         val wavBytes = captureQuestionWav()
         if (wavBytes == null || wavBytes.size <= 44) {
           playErrorChime()
-          listener?.onError("ask", "Didn't catch a question.")
+          reportError("ask", "Didn't catch a question.")
           return@launch
         }
 
@@ -310,7 +374,9 @@ class VoiceCompanionManager(private val service: PlayerNotificationService) {
 
         // Send audio to sidecar
         val uiLang = readUiLanguage()
-        val query = buildPositionQuery(snapshot.sentence, snapshot.cfi, snapshot.timeSec, snapshot.fraction, uiLang)
+        val progressId = newProgressId()
+        val query = buildPositionQuery(snapshot.sentence, snapshot.cfi, snapshot.timeSec, snapshot.fraction, uiLang) +
+          "&progressId=$progressId"
         val url = "$workerUrl/items/${URLEncoder.encode(snapshot.itemId, "UTF-8")}/voice/ask?$query"
         val request = Request.Builder()
           .url(url)
@@ -320,7 +386,7 @@ class VoiceCompanionManager(private val service: PlayerNotificationService) {
           .post(wavBytes.toRequestBody("audio/wav".toMediaType()))
           .build()
 
-        executeVoiceResponse("ask", request)
+        executeVoiceResponse("ask", request, ProgressTarget(workerUrl, token, progressId, myToken))
       } catch (e: CancellationException) {
         throw e
       } catch (e: Exception) {
@@ -329,7 +395,8 @@ class VoiceCompanionManager(private val service: PlayerNotificationService) {
         }
         Log.e(TAG, "Voice Ask failed", e)
         val msg = e.message?.takeIf { it.isNotBlank() } ?: "Sorry, something went wrong."
-        listener?.onError("ask", msg)
+        if (e.message.isNullOrBlank()) logError("ask exception: ${e.javaClass.name}")
+        reportError("ask", msg)
         try {
           playErrorChime()
           speakOnDevice(msg, readUiLanguage())
@@ -367,6 +434,10 @@ class VoiceCompanionManager(private val service: PlayerNotificationService) {
     }
 
     val myToken = ++sessionToken
+    sessionStartMs = System.currentTimeMillis()
+    lastServerStatus = null
+    lastTranscript = null
+    logInfo("Voice Recap started (length=$length)")
     activeJob = scope.launch {
       var wasPlaying = false
       var savedTimeMs = 0L
@@ -381,11 +452,16 @@ class VoiceCompanionManager(private val service: PlayerNotificationService) {
         }
         wasPlaying = snapshot.wasPlaying
         savedTimeMs = snapshot.currentTimeMs
+        logInfo(
+          "recap position: item=${snapshot.itemId} time=${snapshot.timeSec?.let { String.format(Locale.US, "%.1f", it) }}s " +
+            "fraction=${snapshot.fraction?.let { String.format(Locale.US, "%.4f", it) }} wasPlaying=$wasPlaying"
+        )
 
         val workerUrl = readWorkerUrl()
         val token = readAuthToken(snapshot.session)
         if (workerUrl.isNullOrEmpty() || token.isEmpty()) {
           handledError = true
+          logError("recap: worker URL set=${!workerUrl.isNullOrEmpty()}, token present=${token.isNotEmpty()}")
           speakErrorAndFinish(myToken, "recap", "Lectern server is not configured.", autoResume && wasPlaying, savedTimeMs)
           return@launch
         }
@@ -399,8 +475,9 @@ class VoiceCompanionManager(private val service: PlayerNotificationService) {
         updateState(State.THINKING, "recap")
 
         val uiLang = readUiLanguage()
+        val progressId = newProgressId()
         val query = buildPositionQuery(snapshot.sentence, snapshot.cfi, snapshot.timeSec, snapshot.fraction, uiLang) +
-          "&length=${URLEncoder.encode(length, "UTF-8")}"
+          "&length=${URLEncoder.encode(length, "UTF-8")}&progressId=$progressId"
         val url = "$workerUrl/items/${URLEncoder.encode(snapshot.itemId, "UTF-8")}/voice/recap?$query"
         val request = Request.Builder()
           .url(url)
@@ -410,7 +487,7 @@ class VoiceCompanionManager(private val service: PlayerNotificationService) {
           .get()
           .build()
 
-        executeVoiceResponse("recap", request)
+        executeVoiceResponse("recap", request, ProgressTarget(workerUrl, token, progressId, myToken))
       } catch (e: CancellationException) {
         throw e
       } catch (e: Exception) {
@@ -419,7 +496,8 @@ class VoiceCompanionManager(private val service: PlayerNotificationService) {
         }
         Log.e(TAG, "Voice Recap failed", e)
         val msg = e.message?.takeIf { it.isNotBlank() } ?: "Sorry, couldn't load recap."
-        listener?.onError("recap", msg)
+        if (e.message.isNullOrBlank()) logError("recap exception: ${e.javaClass.name}")
+        reportError("recap", msg)
         try {
           playErrorChime()
           speakOnDevice(msg, readUiLanguage())
@@ -514,11 +592,84 @@ class VoiceCompanionManager(private val service: PlayerNotificationService) {
     }
   }
 
-  private suspend fun executeVoiceResponse(mode: String, request: Request) {
+  private data class ProgressTarget(val workerUrl: String, val token: String, val id: String, val sessionToken: Long)
+
+  private fun newProgressId(): String = UUID.randomUUID().toString().replace("-", "")
+
+  /**
+   * Polls the worker's `GET /voice/progress/:id` while the voice request runs and forwards each
+   * step (summarizing chapter 2 of 5, writing recap, generating voice, …) to the car status line.
+   * Gives up quietly on a worker without that endpoint; the elapsed-time status keeps working.
+   */
+  private fun startProgressPolling(mode: String, target: ProgressTarget): Job = scope.launch {
+    var misses = 0
+    var lastKey = ""
+    delay(400L) // let the worker register the request first
+    while (currentCoroutineContext().isActive && target.sessionToken == sessionToken && state == State.THINKING) {
+      try {
+        val req = Request.Builder()
+          .url("${target.workerUrl}/voice/progress/${target.id}")
+          .header("Authorization", "Bearer ${target.token}")
+          .header("Accept", "application/json")
+          .get()
+          .build()
+        progressClient.newCall(req).execute().use { resp ->
+          when {
+            resp.isSuccessful -> {
+              misses = 0
+              val json = JSONObject(resp.body?.string().orEmpty())
+              val step = json.optString("step", "")
+              val done = if (json.has("done")) json.optInt("done") else null
+              val total = if (json.has("total")) json.optInt("total") else null
+              val chapterTitle = json.optString("chapterTitle", "").takeIf { it.isNotBlank() }
+              val key = "$step|$done|$total"
+              if (key != lastKey && step.isNotEmpty() && target.sessionToken == sessionToken) {
+                lastKey = key
+                logInfo("$mode: worker step $step${if (total != null) " ${done ?: 0}/$total" else ""}${elapsedSuffix()}")
+                try { service.onVoiceProgress(mode, step, done, total, chapterTitle) } catch (_: Exception) {}
+              }
+              if (step == "done" || step == "error") return@launch
+            }
+            resp.code == 404 -> {
+              misses++
+              if (misses >= PROGRESS_MAX_MISSES) {
+                logInfo("$mode: worker has no progress for this request, showing elapsed time only")
+                return@launch
+              }
+            }
+            else -> misses++
+          }
+        }
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: Exception) {
+        Log.d(TAG, "progress poll failed: ${e.message}")
+      }
+      delay(PROGRESS_POLL_MS)
+    }
+  }
+
+  private suspend fun executeVoiceResponse(mode: String, request: Request, progress: ProgressTarget? = null) {
     val call = httpClient.newCall(request)
     activeCall = call
+    val requestStart = System.currentTimeMillis()
+    logInfo("$mode: ${request.method} ${redactUrl(request.url.toString())}")
+    val poller = progress?.let { startProgressPolling(mode, it) }
+    try {
+      runVoiceCall(mode, call, requestStart)
+    } finally {
+      poller?.cancel()
+    }
+  }
+
+  private suspend fun runVoiceCall(mode: String, call: Call, requestStart: Long) {
     call.execute().use { response ->
       val contentType = response.header("Content-Type").orEmpty().lowercase(Locale.US)
+      lastServerStatus = response.header("X-Lectern-Status")
+      logInfo(
+        "$mode: HTTP ${response.code} in ${System.currentTimeMillis() - requestStart} ms " +
+          "(type=${contentType.ifEmpty { "?" }}, status=${lastServerStatus ?: "-"}, tts=${response.header("X-Lectern-Tts") ?: "-"})"
+      )
       if (!response.isSuccessful) {
         val raw = response.body?.string().orEmpty()
         val msg = parseJsonError(raw) ?: "Lectern error (${response.code})"
@@ -531,6 +682,9 @@ class VoiceCompanionManager(private val service: PlayerNotificationService) {
         val language = response.header("X-Lectern-Language") ?: readUiLanguage()
         val bytes = response.body?.bytes() ?: throw IllegalStateException("Empty voice response")
         activeCall = null
+        lastTranscript = transcript?.takeIf { it.isNotBlank() }
+        if (mode == "ask") logInfo("ask: heard \"${transcript.orEmpty().take(200)}\"")
+        logInfo("$mode: received ${bytes.size / 1024} KB audio after ${System.currentTimeMillis() - requestStart} ms, answer ${answer.length} chars")
 
         listener?.onResult(mode, transcript, answer, language)
         updateState(State.SPEAKING, mode, answer)
@@ -540,7 +694,11 @@ class VoiceCompanionManager(private val service: PlayerNotificationService) {
         val raw = response.body?.string().orEmpty()
         activeCall = null
         val json = JSONObject(raw)
+        if (lastServerStatus == null) lastServerStatus = json.optString("status", "").takeIf { it.isNotEmpty() }
+        logInfo("$mode: JSON answer (device TTS), reason=${json.optString("ttsFallbackReason", "").ifEmpty { "-" }}")
         val transcript = json.optString("transcript", "").takeIf { it.isNotEmpty() }
+        lastTranscript = transcript
+        if (mode == "ask") logInfo("ask: heard \"${transcript.orEmpty().take(200)}\"")
         val answer = json.optString("answer", "").ifEmpty { json.optString("text", "") }
         val language = json.optString("language", readUiLanguage())
         if (answer.isBlank()) throw IllegalStateException("Lectern returned an empty answer")
@@ -549,11 +707,12 @@ class VoiceCompanionManager(private val service: PlayerNotificationService) {
         updateState(State.SPEAKING, mode, answer)
         speakOnDevice(answer, language)
       }
+      logInfo("$mode: finished speaking${elapsedSuffix()}")
     }
   }
 
   private suspend fun speakErrorAndFinish(myToken: Long, mode: String, message: String, resume: Boolean, savedTimeMs: Long) {
-    listener?.onError(mode, message)
+    reportError(mode, message)
     val focusHeld = requestAudioFocus()
     try {
       playErrorChime()
@@ -914,6 +1073,7 @@ class VoiceCompanionManager(private val service: PlayerNotificationService) {
         }
         mp.setOnErrorListener { _, what, extra ->
           Log.e(TAG, "MediaPlayer error what=$what extra=$extra")
+          logError("MediaPlayer error what=$what extra=$extra")
           activeMediaPlayer = null
           try { mp.release() } catch (_: Exception) {}
           if (cont.isActive) cont.resume(Unit)

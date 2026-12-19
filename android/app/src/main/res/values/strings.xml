@@ -13,4 +13,5 @@
     <string name="action_change_speed">Change Playback Speed</string>
     <string name="action_lectern_ask">Ask about book</string>
     <string name="action_lectern_recap">Recap so far</string>
+    <string name="action_lectern_cancel">Stop Lectern</string>
 </resources>

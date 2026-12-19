@@ -115,6 +115,34 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
   lateinit var mediaProgressSyncer: MediaProgressSyncer
   lateinit var voiceCompanionManager: VoiceCompanionManager
 
+  // Lectern voice status shown on Android Auto / the notification while Ask or Recap runs
+  private val voiceStatusHandler = Handler(Looper.getMainLooper())
+  /** Set in onDestroy: voice callbacks posted after that must not touch the released media session. */
+  @Volatile private var voiceStatusStopped = false
+  @Volatile private var voiceState: VoiceCompanionManager.State = VoiceCompanionManager.State.IDLE
+  @Volatile private var voiceMode: String = ""
+  @Volatile private var voiceStatusText: String? = null
+  private var voiceStateSinceMs = 0L
+  private var voiceErrorText: String? = null
+  private val voiceTicker = object : Runnable {
+    override fun run() {
+      if (voiceStatusStopped || voiceState != VoiceCompanionManager.State.THINKING) return
+      refreshVoiceStatusText()
+      mediaSessionConnector.invalidateMediaSessionMetadata()
+      invalidateNotificationSafely()
+      voiceStatusHandler.postDelayed(this, 1000L)
+    }
+  }
+  private val clearVoiceErrorRunnable = Runnable {
+    if (voiceStatusStopped) return@Runnable
+    voiceErrorText = null
+    if (voiceState == VoiceCompanionManager.State.IDLE) {
+      voiceStatusText = null
+      mediaSessionConnector.invalidateMediaSessionMetadata()
+      invalidateNotificationSafely()
+    }
+  }
+
   private var notificationId = 10
   private var channelId = "audiobookshelf_channel"
   private var channelName = "Audiobookshelf Channel"
@@ -207,9 +235,11 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
     castPlayer?.release()
     mediaSession.release()
     mediaProgressSyncer.reset()
+    voiceStatusStopped = true
     if (this::voiceCompanionManager.isInitialized) {
       voiceCompanionManager.destroy()
     }
+    voiceStatusHandler.removeCallbacksAndMessages(null)
     metadataScope.cancel()
 
     super.onDestroy()
@@ -315,7 +345,8 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
     // player's own state on media item transitions/timeline changes, dropping the cover art
     // bitmap that PlaybackSession.resolveCoverBitmapAsync resolves separately.
     mediaSessionConnector.setMediaMetadataProvider { _ ->
-      currentPlaybackSession?.getMediaMetadataCompat(ctx) ?: MediaMetadataCompat.Builder().build()
+      val base = currentPlaybackSession?.getMediaMetadataCompat(ctx) ?: MediaMetadataCompat.Builder().build()
+      withVoiceStatus(base)
     }
     val queueNavigator: TimelineQueueNavigator =
             object : TimelineQueueNavigator(mediaSession) {
@@ -633,6 +664,152 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
       voiceCompanionManager.startVoiceAsk(autoResume = true)
     }
   }
+
+  /**
+   * Called by [VoiceCompanionManager] on every state change (any thread). Shows the Lectern status as
+   * the subtitle on Android Auto's now-playing screen and in the media notification, with an elapsed
+   * counter while waiting for the server, and turns the active Ask/Recap button into a cancel button.
+   */
+  fun onVoiceStateChanged(state: VoiceCompanionManager.State, mode: String, serverStatus: String?, transcript: String?) {
+    voiceStatusHandler.post {
+      if (voiceStatusStopped || !this::mediaSessionConnector.isInitialized) return@post
+      val changed = state != voiceState || (state != VoiceCompanionManager.State.IDLE && mode != voiceMode)
+      if (changed) {
+        voiceStateSinceMs = System.currentTimeMillis()
+        voiceStep = null
+        voiceStepDone = null
+        voiceStepTotal = null
+      }
+      voiceState = state
+      if (state != VoiceCompanionManager.State.IDLE) {
+        voiceMode = mode
+        voiceStatusHandler.removeCallbacks(clearVoiceErrorRunnable)
+        // A new attempt clears an old failure; SPEAKING keeps it (the error itself is being spoken)
+        if (changed && state != VoiceCompanionManager.State.SPEAKING) voiceErrorText = null
+      }
+      lastVoiceServerStatus = serverStatus
+      lastVoiceTranscript = transcript
+      voiceStatusHandler.removeCallbacks(voiceTicker)
+      refreshVoiceStatusText()
+      if (state == VoiceCompanionManager.State.THINKING) {
+        voiceStatusHandler.postDelayed(voiceTicker, 1000L)
+      }
+      if (state == VoiceCompanionManager.State.IDLE) {
+        if (voiceErrorText != null) {
+          // Keep the failure visible for a moment after the spoken error, then restore the author line
+          voiceStatusHandler.postDelayed(clearVoiceErrorRunnable, 8000L)
+        }
+        voiceMode = ""
+      }
+      mediaSessionConnector.invalidateMediaSessionMetadata()
+      if (changed) mediaSessionConnector.invalidateMediaSessionPlaybackState() // refresh button icons
+      invalidateNotificationSafely()
+    }
+  }
+
+  /** Called by [VoiceCompanionManager] when Ask or Recap fails (any thread). */
+  fun onVoiceError(mode: String, message: String) {
+    voiceStatusHandler.post {
+      if (voiceStatusStopped) return@post
+      val what = if (mode == "ask") "Ask" else if (mode == "recap") "Recap" else "Voice"
+      voiceErrorText = "$what failed: ${message.take(80)}"
+      refreshVoiceStatusText()
+      if (this::mediaSessionConnector.isInitialized) mediaSessionConnector.invalidateMediaSessionMetadata()
+      invalidateNotificationSafely()
+    }
+  }
+
+  private fun invalidateNotificationSafely() {
+    try {
+      if (this::playerNotificationManager.isInitialized) playerNotificationManager.invalidate()
+    } catch (e: Exception) {
+      Log.w(tag, "Notification refresh failed: ${e.message}")
+    }
+  }
+
+  @Volatile private var lastVoiceServerStatus: String? = null
+  @Volatile private var lastVoiceTranscript: String? = null
+  // Worker step for the running request, from GET /voice/progress (null with an older worker)
+  private var voiceStep: String? = null
+  private var voiceStepDone: Int? = null
+  private var voiceStepTotal: Int? = null
+
+  /** Called by [VoiceCompanionManager] with each step the worker reports (any thread). */
+  fun onVoiceProgress(mode: String, step: String, done: Int?, total: Int?, chapterTitle: String?) {
+    voiceStatusHandler.post {
+      if (voiceStatusStopped || voiceState != VoiceCompanionManager.State.THINKING || voiceMode != mode) return@post
+      voiceStep = step
+      voiceStepDone = done
+      voiceStepTotal = total
+      refreshVoiceStatusText()
+      if (this::mediaSessionConnector.isInitialized) mediaSessionConnector.invalidateMediaSessionMetadata()
+      invalidateNotificationSafely()
+    }
+  }
+
+  private fun stepLabel(recap: Boolean): String {
+    val done = voiceStepDone
+    val total = voiceStepTotal
+    return when (voiceStep) {
+      "loading" -> "Loading book…"
+      "chapters" ->
+        if (total != null && total > 0 && done != null && done < total) "Summarizing chapter ${done + 1} of $total…"
+        else "Summarizing chapters…"
+      "writing" -> "Writing recap…"
+      "transcribing" -> "Recognizing speech…"
+      "thinking" -> "Thinking…"
+      "speech" -> "Generating voice…"
+      "done" -> "Almost ready…"
+      else -> if (recap) "Preparing recap…" else "Thinking…"
+    }
+  }
+
+  private fun refreshVoiceStatusText() {
+    val err = voiceErrorText
+    if (err != null) {
+      voiceStatusText = err
+      return
+    }
+    val secs = ((System.currentTimeMillis() - voiceStateSinceMs) / 1000L).coerceAtLeast(0L)
+    val recap = voiceMode == "recap"
+    voiceStatusText = when (voiceState) {
+      VoiceCompanionManager.State.IDLE -> null
+      VoiceCompanionManager.State.LISTENING -> "Listening… ask your question"
+      VoiceCompanionManager.State.THINKING -> stepLabel(recap) + if (secs >= 1) " ${secs}s" else ""
+      VoiceCompanionManager.State.SPEAKING -> when {
+        recap && lastVoiceServerStatus == "preparing" -> "Recap is being prepared, try again in a minute"
+        recap -> "Playing recap · tap Recap again to stop"
+        voiceMode == "ask" && !lastVoiceTranscript.isNullOrBlank() -> "Answering · tap Ask again to stop"
+        voiceMode == "ask" -> "Answering · tap Ask again to stop"
+        else -> "Reading aloud"
+      }
+    }
+  }
+
+  /** While Lectern answers, the recognized question replaces the book title (the title line wraps; the subtitle doesn't). */
+  private fun voiceTitleText(): String? {
+    if (voiceErrorText != null) return null
+    if (voiceState != VoiceCompanionManager.State.SPEAKING || voiceMode != "ask") return null
+    val heard = lastVoiceTranscript?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    return "\u201C${heard.take(160)}\u201D"
+  }
+
+  private fun withVoiceStatus(base: MediaMetadataCompat): MediaMetadataCompat {
+    val status = voiceStatusText ?: return base
+    val builder = MediaMetadataCompat.Builder(base)
+    voiceTitleText()?.let { title ->
+      builder.putString(MediaMetadataCompat.METADATA_KEY_TITLE, title)
+      builder.putString(MediaMetadataCompat.METADATA_KEY_DISPLAY_TITLE, title)
+    }
+    return builder
+      .putString(MediaMetadataCompat.METADATA_KEY_DISPLAY_SUBTITLE, status)
+      .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, status)
+      .putString(MediaMetadataCompat.METADATA_KEY_DISPLAY_DESCRIPTION, status)
+      .build()
+  }
+
+  private fun isVoiceModeActive(mode: String): Boolean =
+    voiceState != VoiceCompanionManager.State.IDLE && voiceMode == mode
 
   fun triggerLecternVoiceRecap() {
     if (this::voiceCompanionManager.isInitialized) {
@@ -2264,10 +2441,12 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
     override fun onCustomAction(player: Player, action: String, extras: Bundle?) {}
 
     override fun getCustomAction(player: Player): PlaybackStateCompat.CustomAction? {
+      // While answering, the same button cancels; while listening it still means "done speaking"
+      val cancelling = isVoiceModeActive("ask") && voiceState != VoiceCompanionManager.State.LISTENING
       return PlaybackStateCompat.CustomAction.Builder(
                       CUSTOM_ACTION_LECTERN_ASK,
-                      getContext().getString(R.string.action_lectern_ask),
-                      R.drawable.ic_lectern_ask
+                      getContext().getString(if (cancelling) R.string.action_lectern_cancel else R.string.action_lectern_ask),
+                      if (cancelling) R.drawable.ic_lectern_cancel else R.drawable.ic_lectern_ask
               )
               .build()
     }
@@ -2277,10 +2456,11 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
     override fun onCustomAction(player: Player, action: String, extras: Bundle?) {}
 
     override fun getCustomAction(player: Player): PlaybackStateCompat.CustomAction? {
+      val cancelling = isVoiceModeActive("recap")
       return PlaybackStateCompat.CustomAction.Builder(
                       CUSTOM_ACTION_LECTERN_RECAP,
-                      getContext().getString(R.string.action_lectern_recap),
-                      R.drawable.ic_lectern_recap
+                      getContext().getString(if (cancelling) R.string.action_lectern_cancel else R.string.action_lectern_recap),
+                      if (cancelling) R.drawable.ic_lectern_cancel else R.drawable.ic_lectern_recap
               )
               .build()
     }
