@@ -239,15 +239,15 @@ import { VolumeButtons } from '@capacitor-community/volume-buttons'
 import { KeepAwake } from '@capacitor-community/keep-awake'
 import { AbsAudioPlayer } from '@/plugins/capacitor'
 import { isReadAlongFile } from '@/plugins/readAlong'
-import { gestureAxis, SWIPE_DISTANCE } from '@/utils/readerGestures'
+import { gestureAxis, isInBottomZone, viewportPoint, SWIPE_DISTANCE } from '@/utils/readerGestures'
 
-// epub tap zones (KOReader style), as fractions of the screen
+// epub tap zones (KOReader style), as fractions of the screen; the bottom one is isInBottomZone
 const MENU_ZONE_TOP = 0.15
-const MENU_ZONE_BOTTOM = 0.88
-// the bottom strip is at least as high (px) as the audio player it opens
-const MENU_ZONE_BOTTOM_MIN = 120
 const PREV_ZONE_WIDTH = 1 / 3
 const LONG_PRESS_MS = 500
+// how long after a touch the browser may still send its click
+const GHOST_CLICK_MS = 400
+const GHOST_EVENTS = ['mousedown', 'mouseup', 'click']
 const FULL_SCREEN_KEY = 'readAlongFullScreen'
 
 export default {
@@ -261,6 +261,8 @@ export default {
       touchIdentifier: null,
       touchstartTarget: null,
       touchstartClientPoint: null,
+      touchstartPoint: null,
+      ignoreClicksUntil: 0,
       touchendTarget: null,
       touchendPoint: null,
       touchendClientPoint: null,
@@ -717,16 +719,19 @@ export default {
       }
     },
     next() {
+      // show the whole new page, not one behind the menu
+      if (this.isEpub && this.showingToolbar) this.hideToolbar()
       if (this.$refs.readerComponent && this.$refs.readerComponent.next) {
         this.$refs.readerComponent.next()
       }
     },
     prev() {
+      if (this.isEpub && this.showingToolbar) this.hideToolbar()
       if (this.$refs.readerComponent && this.$refs.readerComponent.prev) {
         this.$refs.readerComponent.prev()
       }
     },
-    /** One touch is a tap, a sideways swipe (epubjs turns the page) or a vertical swipe (the menu), never two of them. */
+    /** One touch is a tap, a sideways swipe (epubjs turns the page, unless the menu is open) or a vertical swipe (the menu), never two of them. */
     epubGesture() {
       const touchTimeMs = Date.now() - this.touchstartTime
       const dx = this.touchendX - this.touchstartX
@@ -735,11 +740,15 @@ export default {
       if (!axis) {
         if (this.showSettingsModal) this.showSettingsModal = false
         else this.epubTap(touchTimeMs)
+      } else if (this.touchstartPoint && isInBottomZone(this.touchstartPoint)) {
+        // from the bottom, any upward swipe opens the menu, also a slanted one
+        if (dy <= -SWIPE_DISTANCE / 2) this.openMenuFromPage()
+        else if (dy >= SWIPE_DISTANCE) this.hideToolbar()
       } else if (axis === 'y') {
         if (Math.abs(dy) < SWIPE_DISTANCE || touchTimeMs >= 1000) return
-        if (dy < 0) this.showToolbar()
+        if (dy < 0) this.openMenuFromPage()
         else this.hideToolbar()
-      } else if (!this.showReadAlongBar) {
+      } else {
         this.hideToolbar()
       }
     },
@@ -778,41 +787,47 @@ export default {
       }
     },
     /**
-     * Epub taps work like KOReader: the top and bottom strips open the menu
-     * (with the audio player), the left third goes back a page and the rest
+     * Epub taps work like KOReader: the top strip and the bottom quarter open
+     * the menu (with the audio player), the left third goes back a page and the rest
      * goes forward. Any tap closes an open menu or selection popup. A long
-     * press opens the selection popup (Play from here, Copy, Highlight).
-     * With the read-along bar, pages also turn while the menu is open, and the
-     * bar itself takes the place of the bottom strip.
+     * press opens the selection popup (Play from here, Copy, Highlight), but
+     * not in the bottom quarter: that only opens the menu.
      */
     epubTap(touchTimeMs) {
       if (this.$refs.readerComponent?.hasActiveSelection?.()) {
         this.$refs.readerComponent.clearSelection()
         return
       }
+      if (!this.showingToolbar && this.touchstartPoint && isInBottomZone(this.touchstartPoint)) {
+        this.openMenuFromPage()
+        return
+      }
       if (touchTimeMs >= LONG_PRESS_MS) {
         this.$refs.readerComponent?.openSelectionAt?.(this.touchendTarget, this.touchendClientPoint)
         return
       }
-      if (this.showingToolbar && !this.showReadAlongBar) {
+      if (this.showingToolbar) {
         this.hideToolbar()
         return
       }
       const { x, y } = this.touchendPoint || { x: window.innerWidth, y: window.innerHeight / 2 }
-      const bottomZone = Math.min(window.innerHeight * MENU_ZONE_BOTTOM, window.innerHeight - MENU_ZONE_BOTTOM_MIN)
-      if (y < window.innerHeight * MENU_ZONE_TOP || (y > bottomZone && !this.showReadAlongBar)) {
-        this.toggleToolbar()
+      if (y < window.innerHeight * MENU_ZONE_TOP) {
+        this.openMenuFromPage()
       } else if (x < window.innerWidth * PREV_ZONE_WIDTH) {
         this.prev()
       } else {
         this.next()
       }
     },
-    /** Where a touch is on the app's screen, also for touches inside the epub's iframe. */
-    viewportPoint(touch) {
-      const frame = touch.target?.ownerDocument?.defaultView?.frameElement
-      const offset = frame ? frame.getBoundingClientRect() : { left: 0, top: 0 }
-      return { x: touch.clientX + offset.left, y: touch.clientY + offset.top }
+    /** The menu appears under the finger: the click that follows the touch must not press it. */
+    openMenuFromPage() {
+      this.ignoreClicksUntil = Date.now() + GHOST_CLICK_MS
+      this.showToolbar()
+    },
+    blockGhostClick(e) {
+      if (Date.now() > this.ignoreClicksUntil) return
+      e.preventDefault()
+      e.stopPropagation()
     },
     /** Touches on the audio player (shown with the menu) are the player's. */
     isPlayerTouch(e) {
@@ -857,8 +872,9 @@ export default {
       this.touchIdentifier = touch.identifier
       this.touchstartTarget = touch.target || e.target
       this.touchstartClientPoint = { x: touch.clientX, y: touch.clientY }
+      this.touchstartPoint = viewportPoint(touch)
 
-      if (this.isEpub && !this.showingToolbar && !this.showSettingsModal && !this.showTOCModal) {
+      if (this.isEpub && !this.showingToolbar && !this.showSettingsModal && !this.showTOCModal && !isInBottomZone(this.touchstartPoint)) {
         const target = this.touchstartTarget
         const clientPoint = this.touchstartClientPoint
         this.longPressTimer = setTimeout(() => {
@@ -900,7 +916,7 @@ export default {
       this.touchendX = touch.screenX
       this.touchendY = touch.screenY
       this.touchendTarget = touch.target || e.target
-      this.touchendPoint = this.viewportPoint(touch)
+      this.touchendPoint = viewportPoint(touch)
       this.touchendClientPoint = { x: touch.clientX, y: touch.clientY }
       this.handleGesture()
     },
@@ -963,6 +979,7 @@ export default {
       document.body.addEventListener('touchmove', this.touchmove)
       document.body.addEventListener('touchcancel', this.touchcancel)
       document.body.addEventListener('touchend', this.touchend)
+      GHOST_EVENTS.forEach((type) => window.addEventListener(type, this.blockGhostClick, true))
       this.initWatchVolume()
       this.initKeepScreenAwake()
     },
@@ -973,6 +990,7 @@ export default {
       document.body.removeEventListener('touchmove', this.touchmove)
       document.body.removeEventListener('touchcancel', this.touchcancel)
       document.body.removeEventListener('touchend', this.touchend)
+      GHOST_EVENTS.forEach((type) => window.removeEventListener(type, this.blockGhostClick, true))
       VolumeButtons.clearWatch().catch((error) => {
         console.error('Failed to clear volume watch', error)
       })

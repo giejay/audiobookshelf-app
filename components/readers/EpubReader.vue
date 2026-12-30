@@ -237,6 +237,8 @@ export default {
     keepProgress: Boolean,
     // highlight the sentence being read in the audiobook (read-along epub)
     readAlong: Boolean,
+    // the menu is open
+    showingToolbar: Boolean,
     // start the audio from the reading position once the book is open
     startAudio: Boolean,
     // known X-Ray entries up to the reader's position (for long-press X-Ray button)
@@ -735,7 +737,11 @@ export default {
         reader.rendition.on('displayed', async () => {
           console.log('%c [EpubReader] Rendition displayed', 'color:blue;')
 
-          patchSnapper(reader.rendition.manager.snapper, () => this.readAlongNoteUserAction(true))
+          patchSnapper(reader.rendition.manager.snapper, {
+            onSwipe: () => this.readAlongNoteUserAction(true),
+            // the menu covers part of the page: a swipe only closes it (Reader)
+            canSwipe: () => !this.showingToolbar
+          })
         })
 
         reader.rendition.on('rendered', (section, view) => {

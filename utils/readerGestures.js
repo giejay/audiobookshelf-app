@@ -14,6 +14,21 @@ const FLICK_VELOCITY = 0.3 // px per ms
 // how much more sideways than vertical a swipe must be to turn the page
 const SIDEWAYS_RATIO = 1.2
 
+// touches that start in the bottom quarter only open the menu, they never turn a page
+const MENU_ZONE_BOTTOM = 0.75
+
+/** Where a touch is on the app's screen, also for touches inside the epub's iframe. */
+export function viewportPoint(touch) {
+  const frame = touch.target?.ownerDocument?.defaultView?.frameElement
+  const offset = frame ? frame.getBoundingClientRect() : { left: 0, top: 0 }
+  return { x: touch.clientX + offset.left, y: touch.clientY + offset.top }
+}
+
+/** @param {{y: number}} point from viewportPoint */
+export function isInBottomZone(point) {
+  return point.y > window.innerHeight * MENU_ZONE_BOTTOM
+}
+
 /**
  * @param {number} dx
  * @param {number} dy
@@ -41,6 +56,7 @@ export function swipeDirection(dx, timeMs) {
 
 const patched = new WeakSet()
 let onPageSwipe = null
+let canSwipePage = null
 
 /**
  * Replaces the touch handling of epubjs' Snap. The original turns the page
@@ -50,10 +66,13 @@ let onPageSwipe = null
  * Patches the prototype, because epubjs can replace its Snap while a book is open.
  *
  * @param {Object} snapper
- * @param {Function} onSwipe called when a swipe turns the page, before it moves
+ * @param {Object} options
+ * @param {Function} options.onSwipe called when a swipe turns the page, before it moves
+ * @param {Function} options.canSwipe whether pages can be swiped now
  */
-export function patchSnapper(snapper, onSwipe) {
+export function patchSnapper(snapper, { onSwipe, canSwipe }) {
   onPageSwipe = onSwipe
+  canSwipePage = canSwipe
   if (!snapper?.supportsTouch) return
   const proto = Object.getPrototypeOf(snapper)
   if (patched.has(proto)) return
@@ -70,7 +89,9 @@ export function patchSnapper(snapper, onSwipe) {
     this.touchCanceler = true
     // still set after a resize, it would stop the first page turn halfway
     this.resizeCanceler = false
-    this.dragAxis = e.touches.length > 1 ? 'y' : null
+    // 'y' keeps the page still for the rest of this touch
+    const canDrag = e.touches.length === 1 && canSwipePage() && !isInBottomZone(viewportPoint(e.touches[0]))
+    this.dragAxis = canDrag ? null : 'y'
     this.dragScrolled = 0
     this.startTouchX = this.endTouchX = screenX
     this.startTouchY = this.endTouchY = screenY
