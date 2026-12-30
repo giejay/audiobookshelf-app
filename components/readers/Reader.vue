@@ -48,7 +48,7 @@
       <div class="flex items-center justify-center gap-2 px-3">
         <p class="text-center text-sm text-fg-muted truncate">{{ title }}</p>
         <button
-          v-if="readAlong && readAlongReturnTime !== null"
+          v-if="readAlong && !showReadAlongBar && readAlongReturnTime !== null"
           type="button"
           class="inline-flex items-center px-2 py-0.5 rounded-full border border-fg/25 text-xs text-fg flex-none"
           @click.stop="clickReadAlongReturn"
@@ -60,11 +60,34 @@
     </div>
 
     <!-- ereader -->
-    <component v-if="readerComponentName" ref="readerComponent" :is="readerComponentName" :url="ebookUrl" :library-item="selectedLibraryItem" :is-local="isLocal" :keep-progress="keepProgress" :read-along="readAlong" :start-audio="readAlongStartAudio" :showing-toolbar="showingToolbar" :xray-entries="xrayEntries" :ai-ask-enabled="aiAskEnabled" @read-along-return="readAlongReturnTime = $event" @open-xray="openXrayEntity" @open-ask="openAskSelection" @touchstart="touchstart" @touchmove="touchmove" @touchcancel="touchcancel" @touchend="touchend" @loaded="readerLoaded" @hook:mounted="readerMounted" />
+    <component v-if="readerComponentName" ref="readerComponent" :is="readerComponentName" :url="ebookUrl" :library-item="selectedLibraryItem" :is-local="isLocal" :keep-progress="keepProgress" :read-along="readAlong" :start-audio="readAlongStartAudio" :showing-toolbar="showingToolbar" :xray-entries="xrayEntries" :ai-ask-enabled="aiAskEnabled" @read-along-return="readAlongReturnTime = $event" @read-along-page-time="readAlongPageTime = $event" @read-along-audio-time="readAlongAudioTime = $event" @open-xray="openXrayEntity" @open-ask="openAskSelection" @touchstart="touchstart" @touchmove="touchmove" @touchcancel="touchcancel" @touchend="touchend" @loaded="readerLoaded" @hook:mounted="readerMounted" />
+
+    <!-- read-along: page and audio controls below the text -->
+    <readers-read-along-bar
+      v-if="showReadAlongBar"
+      :time="readAlongTime"
+      :duration="audioDuration"
+      :return-time="readAlongReturnTime"
+      :chapters="audioChapters"
+      :playing="isThisBookInPlayer && $store.state.playerIsPlaying"
+      :can-jump="isThisBookInPlayer"
+      :loading="$store.state.playerIsStartingPlayback"
+      :expanded="showingToolbar"
+      :full-screen="readAlongFullScreen"
+      @update:fullScreen="setReadAlongFullScreen"
+      @open-menu="showToolbar"
+      @close-menu="hideToolbar"
+      @prev="prev"
+      @next="next"
+      @play-pause="clickReadAlongPlayPause"
+      @return="clickReadAlongReturn"
+      @seek="$refs.readerComponent.readAlongGoToTime($event, true)"
+      @jump="clickReadAlongJump"
+    />
 
     <!-- Tap-to-show Listen bar when reading silently on a book with audio -->
     <div
-      v-if="isEpub && canSwitchToAudio && !isThisBookInPlayer"
+      v-if="isEpub && canSwitchToAudio && !isThisBookInPlayer && !showReadAlongBar"
       class="w-full fixed bottom-0 left-0 right-0 z-30 transition-transform bg-bg text-fg border-t border-fg/10 px-4 pt-3 pb-5 flex items-center justify-between gap-3"
       :class="showingToolbar ? 'translate-y-0' : 'translate-y-32'"
       :style="{ boxShadow: showingToolbar ? '0px -6px 12px #11111144' : '' }"
@@ -214,13 +237,18 @@ import { Capacitor } from '@capacitor/core'
 import { Haptics, ImpactStyle } from '@capacitor/haptics'
 import { VolumeButtons } from '@capacitor-community/volume-buttons'
 import { KeepAwake } from '@capacitor-community/keep-awake'
+import { AbsAudioPlayer } from '@/plugins/capacitor'
 import { isReadAlongFile } from '@/plugins/readAlong'
+import { gestureAxis, SWIPE_DISTANCE } from '@/utils/readerGestures'
 
 // epub tap zones (KOReader style), as fractions of the screen
 const MENU_ZONE_TOP = 0.15
 const MENU_ZONE_BOTTOM = 0.88
+// the bottom strip is at least as high (px) as the audio player it opens
+const MENU_ZONE_BOTTOM_MIN = 120
 const PREV_ZONE_WIDTH = 1 / 3
 const LONG_PRESS_MS = 500
+const FULL_SCREEN_KEY = 'readAlongFullScreen'
 
 export default {
   data() {
@@ -240,6 +268,10 @@ export default {
       longPressFired: false,
       // read-along: audio time from before paging, offered as "go back" in the menu
       readAlongReturnTime: null,
+      // read-along: audio time of the page on screen and of the player
+      readAlongPageTime: null,
+      readAlongAudioTime: null,
+      readAlongFullScreen: localStorage.getItem(FULL_SCREEN_KEY) === '1',
       showingToolbar: false,
       showTOCModal: false,
       showSettingsModal: false,
@@ -275,6 +307,8 @@ export default {
     show: {
       handler(newVal) {
         this.readAlongReturnTime = null
+        this.readAlongPageTime = null
+        this.readAlongAudioTime = null
         this.showRecapBanner = false
         this.showLecternModal = false
         this.xrayEntries = []
@@ -478,6 +512,7 @@ export default {
     /** The epub reader keeps the audio player out of sight until its menu is open. */
     hidesPlayer() {
       if (!this.show || !this.isEpub) return false
+      if (this.showReadAlongBar) return true
       if (!this.showingToolbar) return true
       if (this.canSwitchToAudio && !this.isThisBookInPlayer) return true
       return false
@@ -487,6 +522,23 @@ export default {
     },
     readAlong() {
       return this.isEpub && (this.$store.state.ereaderReadAlong || isReadAlongFile(this.ebookFile))
+    },
+    /** Read-alongs have their own bar instead of the audio player. */
+    showReadAlongBar() {
+      return this.readAlong && this.readAlongPageTime !== null
+    },
+    /** The audio time of what is on screen. A loaded player moves along with the pages, so then it is the player's. */
+    readAlongTime() {
+      return this.isThisBookInPlayer && this.readAlongAudioTime !== null ? this.readAlongAudioTime : this.readAlongPageTime
+    },
+    audioSession() {
+      return this.isThisBookInPlayer ? this.$store.state.currentPlaybackSession : null
+    },
+    audioDuration() {
+      return Number(this.audioSession?.duration || this.media?.duration || this.selectedLibraryItem?.localLibraryItem?.media?.duration) || 0
+    },
+    audioChapters() {
+      return this.audioSession?.chapters || this.media?.chapters || []
     },
     readAlongStartAudio() {
       return this.readAlong && this.$store.state.ereaderStartAudio
@@ -563,8 +615,23 @@ export default {
         this.startAudioFromReader()
       }
     },
+    setReadAlongFullScreen(val) {
+      this.readAlongFullScreen = val
+      localStorage.setItem(FULL_SCREEN_KEY, val ? '1' : '0')
+    },
+    async clickReadAlongPlayPause() {
+      await this.$hapticsImpact()
+      if (this.$store.state.playerIsStartingPlayback) return
+      if (this.isThisBookInPlayer && this.$store.state.playerIsPlaying) AbsAudioPlayer.pausePlayer()
+      else this.startAudioFromReader()
+    },
+    async clickReadAlongJump(seconds) {
+      await this.$hapticsImpact()
+      const time = Math.max(0, (this.readAlongTime || 0) + seconds)
+      this.$refs.readerComponent?.readAlongGoToTime?.(this.audioDuration ? Math.min(time, this.audioDuration) : time)
+    },
     clickReadAlongReturn() {
-      this.hideToolbar()
+      if (!this.showReadAlongBar) this.hideToolbar()
       this.$refs.readerComponent?.readAlongReturn?.()
     },
     clickSettingsBtn() {
@@ -659,7 +726,28 @@ export default {
         this.$refs.readerComponent.prev()
       }
     },
+    /** One touch is a tap, a sideways swipe (epubjs turns the page) or a vertical swipe (the menu), never two of them. */
+    epubGesture() {
+      const touchTimeMs = Date.now() - this.touchstartTime
+      const dx = this.touchendX - this.touchstartX
+      const dy = this.touchendY - this.touchstartY
+      const axis = gestureAxis(dx, dy)
+      if (!axis) {
+        if (this.showSettingsModal) this.showSettingsModal = false
+        else this.epubTap(touchTimeMs)
+      } else if (axis === 'y') {
+        if (Math.abs(dy) < SWIPE_DISTANCE || touchTimeMs >= 1000) return
+        if (dy < 0) this.showToolbar()
+        else this.hideToolbar()
+      } else if (!this.showReadAlongBar) {
+        this.hideToolbar()
+      }
+    },
     handleGesture() {
+      if (this.isEpub) {
+        this.epubGesture()
+        return
+      }
       // Swipes must be less than 1s. Must be > 60px drag and X distance > Y distance
       const touchTimeMs = Date.now() - this.touchstartTime
 
@@ -669,8 +757,6 @@ export default {
       if (touchDistance < 30) {
         if (this.showSettingsModal) {
           this.showSettingsModal = false
-        } else if (this.isEpub) {
-          this.epubTap(touchTimeMs)
         } else if (touchTimeMs < 1000) {
           this.toggleToolbar()
         }
@@ -684,13 +770,11 @@ export default {
         return
       }
       this.hideToolbar()
-      if (!this.isEpub) {
-        if (this.touchendX < this.touchstartX) {
-          this.next()
-        }
-        if (this.touchendX > this.touchstartX) {
-          this.prev()
-        }
+      if (this.touchendX < this.touchstartX) {
+        this.next()
+      }
+      if (this.touchendX > this.touchstartX) {
+        this.prev()
       }
     },
     /**
@@ -698,6 +782,8 @@ export default {
      * (with the audio player), the left third goes back a page and the rest
      * goes forward. Any tap closes an open menu or selection popup. A long
      * press opens the selection popup (Play from here, Copy, Highlight).
+     * With the read-along bar, pages also turn while the menu is open, and the
+     * bar itself takes the place of the bottom strip.
      */
     epubTap(touchTimeMs) {
       if (this.$refs.readerComponent?.hasActiveSelection?.()) {
@@ -708,13 +794,14 @@ export default {
         this.$refs.readerComponent?.openSelectionAt?.(this.touchendTarget, this.touchendClientPoint)
         return
       }
-      if (this.showingToolbar) {
+      if (this.showingToolbar && !this.showReadAlongBar) {
         this.hideToolbar()
         return
       }
       const { x, y } = this.touchendPoint || { x: window.innerWidth, y: window.innerHeight / 2 }
-      if (y < window.innerHeight * MENU_ZONE_TOP || y > window.innerHeight * MENU_ZONE_BOTTOM) {
-        this.showToolbar()
+      const bottomZone = Math.min(window.innerHeight * MENU_ZONE_BOTTOM, window.innerHeight - MENU_ZONE_BOTTOM_MIN)
+      if (y < window.innerHeight * MENU_ZONE_TOP || (y > bottomZone && !this.showReadAlongBar)) {
+        this.toggleToolbar()
       } else if (x < window.innerWidth * PREV_ZONE_WIDTH) {
         this.prev()
       } else {
@@ -734,6 +821,7 @@ export default {
     },
     showToolbar() {
       this.$refs.readerComponent?.clearSelection?.()
+      if (this.showReadAlongBar && this.readAlongFullScreen) this.setReadAlongFullScreen(false)
       this.showingToolbar = true
       this.$showHideStatusBar(true)
     },
@@ -753,8 +841,9 @@ export default {
     },
     touchstart(e) {
       if (this.isPlayerTouch(e)) return
-      // Ignore rapid touch
-      if (this.touchstartTime && Date.now() - this.touchstartTime < 250) {
+      // Ignore rapid touch, together with its touchend. Epub pages may be flipped faster.
+      if (this.touchstartTime && Date.now() - this.touchstartTime < (this.isEpub ? 50 : 250)) {
+        this.touchIdentifier = null
         return
       }
 

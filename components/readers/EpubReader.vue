@@ -207,7 +207,8 @@
       </div>
     </div>
 
-    <div class="fixed left-0 bottom-0 h-8 w-full px-4 flex items-center" :class="isLightTheme ? 'bg-white text-black' : isDarkTheme ? 'bg-[#232323] text-white/80' : 'bg-black text-white/80'">
+    <!-- read-alongs show the audio time here instead (ReadAlongBar) -->
+    <div v-if="!readAlongItems.length" class="fixed left-0 bottom-0 h-8 w-full px-4 flex items-center" :class="isLightTheme ? 'bg-white text-black' : isDarkTheme ? 'bg-[#232323] text-white/80' : 'bg-black text-white/80'">
       <p v-if="totalLocations" class="text-xs text-slate-600">Location {{ currentLocationNum }} of {{ totalLocations }}</p>
       <div class="flex-grow" />
       <p class="text-xs">{{ progress }}%</p>
@@ -218,6 +219,7 @@
 <script>
 import ePub from 'epubjs'
 import { AbsAudioPlayer } from '@/plugins/capacitor'
+import { patchSnapper } from '@/utils/readerGestures'
 
 const READALONG_SYNC_HREF = 'readaloud/sync.json'
 const READALONG_TICK_MS = 250
@@ -654,6 +656,7 @@ export default {
         return
       }
       this.currentLocationNum = location.start.location
+      if (this.readAlong) this.readAlongEmitPageTime()
 
       if (this.currentLocationCfi === location.start.cfi) {
         console.log(`[EpubReader] location already saved`, location.start.cfi)
@@ -732,12 +735,7 @@ export default {
         reader.rendition.on('displayed', async () => {
           console.log('%c [EpubReader] Rendition displayed', 'color:blue;')
 
-          // Overriding the needsSnap function in epubjs `snap.js` to fix a bug with scrollLeft being a decimal
-          reader.rendition.manager.snapper.needsSnap = function () {
-            let left = Math.round(this.scrollLeft)
-            let snapWidth = this.layout.pageWidth * this.layout.divisor
-            return left % snapWidth !== 0
-          }
+          patchSnapper(reader.rendition.manager.snapper, () => this.readAlongNoteUserAction(true))
         })
 
         reader.rendition.on('rendered', (section, view) => {
@@ -765,7 +763,15 @@ export default {
         // bind them directly on each rendered chapter document
         reader.rendition.hooks.content.register((contents) => {
           contents.document.addEventListener('touchmove', (event) => this.$emit('touchmove', event), { passive: true })
-          contents.document.addEventListener('touchcancel', (event) => this.$emit('touchcancel', event), { passive: true })
+          contents.document.addEventListener(
+            'touchcancel',
+            (event) => {
+              // slide a half-dragged page back into place
+              reader.rendition?.manager?.snapper?.onTouchEnd()
+              this.$emit('touchcancel', event)
+            },
+            { passive: true }
+          )
         })
 
         // load persisted reader highlights
@@ -795,6 +801,7 @@ export default {
         if (this.readAlongItems.length) {
           if (readAlongStartIndex >= 0) await this.readAlongShow(readAlongStartIndex)
           this.initReadAlong()
+          this.readAlongEmitPageTime()
           if (this.startAudio) this.readAlongListenFromHere()
         }
       })
@@ -864,6 +871,13 @@ export default {
       if (sectionIndex === undefined) return -1
       return this.readAlongItems.findIndex((item) => (this.book.spine.get(item.href)?.index ?? -1) > sectionIndex)
     },
+    /** Tells the player bar where the page on screen is on the audio timeline. */
+    readAlongEmitPageTime() {
+      if (!this.readAlongItems.length) return
+      let index = this.readAlongFirstVisibleIndex()
+      if (index < 0) index = this.readAlongFirstIndexAfterPage()
+      if (index >= 0) this.$emit('read-along-page-time', this.readAlongItems[index].start)
+    },
     /**
      * Listen from the page being read. While this book is already playing and
      * the reader is following it, the audio is left where it is; otherwise it
@@ -918,11 +932,40 @@ export default {
           if (index < 0) index = this.readAlongFirstIndexAfterPage()
           if (index < 0) return
           await AbsAudioPlayer.seek({ value: this.readAlongItems[index].start })
+          this.$emit('read-along-audio-time', this.readAlongItems[index].start)
           await this.readAlongShow(index)
         } catch (error) {
           console.error('[EpubReader] moving the audio along with the page failed', error)
         }
       })
+    },
+    /**
+     * Moves the audio and the page to a time. `remember` keeps the position from
+     * before for readAlongReturn. Waits for page turns that are still being handled.
+     */
+    readAlongGoToTime(time, remember = false) {
+      this.readAlongPaging = (this.readAlongPaging || Promise.resolve()).then(async () => {
+        const index = Math.max(0, this.readAlongIndexAt(time))
+        const item = this.readAlongItems[index]
+        if (!item) return
+        try {
+          if (this.readAlongSessionMatches) {
+            if (remember && !this.readAlongReturnTo) {
+              const { value } = await AbsAudioPlayer.getCurrentTime()
+              this.readAlongReturnTo = { time: Number(value) || 0, wasPlaying: this.$store.state.playerIsPlaying }
+            }
+            await AbsAudioPlayer.seek({ value: time })
+            this.$emit('read-along-audio-time', time)
+            this.readAlongUserMoved = false
+            await this.readAlongShow(index)
+          } else {
+            await this.readAlongDisplay(`${item.href}#${item.id}`)
+          }
+        } catch (error) {
+          console.error('[EpubReader] going to an audio time failed', error)
+        }
+      })
+      return this.readAlongPaging
     },
     /** Undoes the paging: back to where the audio was before the first page turn. */
     async readAlongReturn() {
@@ -1476,10 +1519,13 @@ export default {
       return found
     },
     async readAlongTick() {
+      // not while a finger drags the page: following would pull it away
+      if (this.rendition?.manager?.snapper?.dragAxis === 'x') return
       if (this.readAlongTicking || this.inittingDisplay || !this.readAlongItems.length || !this.readAlongSessionMatches) return
       this.readAlongTicking = true
       try {
         const { value } = await AbsAudioPlayer.getCurrentTime()
+        this.$emit('read-along-audio-time', Number(value) || 0)
         const index = this.readAlongIndexAt(Number(value) || 0)
         if (index !== this.readAlongCurrent) await this.readAlongShow(index)
       } catch (error) {
