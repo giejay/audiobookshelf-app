@@ -718,15 +718,20 @@ export default {
         localStorage.setItem(`lecternRecapPrompted-${this.lecternItemId}`, new Date().toISOString().slice(0, 10))
       }
     },
+    /** The open menu covers part of an epub page, so pages don't turn behind it. */
+    closeMenuInstead() {
+      if (!this.isEpub || !this.showingToolbar) return false
+      this.hideToolbar()
+      return true
+    },
     next() {
-      // show the whole new page, not one behind the menu
-      if (this.isEpub && this.showingToolbar) this.hideToolbar()
+      if (this.closeMenuInstead()) return
       if (this.$refs.readerComponent && this.$refs.readerComponent.next) {
         this.$refs.readerComponent.next()
       }
     },
     prev() {
-      if (this.isEpub && this.showingToolbar) this.hideToolbar()
+      if (this.closeMenuInstead()) return
       if (this.$refs.readerComponent && this.$refs.readerComponent.prev) {
         this.$refs.readerComponent.prev()
       }

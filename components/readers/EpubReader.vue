@@ -225,6 +225,10 @@ const READALONG_SYNC_HREF = 'readaloud/sync.json'
 const READALONG_TICK_MS = 250
 // a relocation this soon after a touch or page-turn call counts as the reader's own
 const READALONG_USER_ACTION_MS = 2000
+// a relocation this soon after a resize comes from laying out the pages again
+const RESIZE_SETTLE_MS = 1000
+// time for the status bar to disappear after the menu closes
+const MENU_CLOSED_MS = 1000
 
 export default {
   props: {
@@ -292,6 +296,11 @@ export default {
   watch: {
     isPlayerOpen() {
       this.refreshUI()
+    },
+    showingToolbar(showing) {
+      clearTimeout(this.menuClosedTimer)
+      // once the status bar is gone again, catch up with a height that did change
+      if (!showing) this.menuClosedTimer = setTimeout(() => this.refreshUI(), MENU_CLOSED_MS)
     },
     '$store.state.playerIsPlaying'(playing) {
       // play after paging: the audio is already at the page, so follow it again from there
@@ -650,7 +659,8 @@ export default {
       // the reader turned the page themselves (a swipe, tap, volume key or the
       // table of contents), not a resize or our own following: the audio
       // pauses and moves along with the pages
-      if (this.readAlong && !this.readAlongNavigating && !this.inittingDisplay && Date.now() - this.readAlongLastUserActionAt < READALONG_USER_ACTION_MS) {
+      const isResize = Date.now() - (this.resizedAt || 0) < RESIZE_SETTLE_MS
+      if (this.readAlong && !isResize && !this.readAlongNavigating && !this.inittingDisplay && Date.now() - this.readAlongLastUserActionAt < READALONG_USER_ACTION_MS) {
         this.readAlongOnUserPaged()
       }
       if (this.inittingDisplay) {
@@ -708,6 +718,7 @@ export default {
       })
 
       /** @type {ePub.Rendition} */
+      this.pageSize = { width: window.innerWidth, height: window.innerHeight - this.readerHeightOffset }
       reader.rendition = reader.book.renderTo('viewer', {
         width: window.innerWidth,
         height: window.innerHeight - this.readerHeightOffset,
@@ -1628,10 +1639,19 @@ export default {
 
       this.isRefreshingUI = false
     },
+    /**
+     * Fits the pages to the window. The status bar comes and goes with the menu,
+     * which changes the window height: that must not lay out the pages again,
+     * because the text would move to another page.
+     */
     refreshUI() {
-      if (this.rendition?.resize) {
-        this.rendition.resize(window.innerWidth, window.innerHeight - this.readerHeightOffset)
-      }
+      if (!this.rendition?.resize) return
+      const width = window.innerWidth
+      const height = window.innerHeight - this.readerHeightOffset
+      if (width === this.pageSize?.width && (height === this.pageSize.height || this.showingToolbar)) return
+      this.pageSize = { width, height }
+      this.resizedAt = Date.now()
+      this.rendition.resize(width, height)
     }
   },
   mounted() {
@@ -1648,6 +1668,7 @@ export default {
   beforeDestroy() {
     this.onHandleDragEnd()
     clearInterval(this.readAlongTimer)
+    clearTimeout(this.menuClosedTimer)
     this.book?.destroy()
 
     if (screen.orientation) {

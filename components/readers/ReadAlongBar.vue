@@ -45,8 +45,9 @@
       </div>
     </div>
 
-    <div class="h-[72px] px-1 flex items-center">
-      <button type="button" aria-label="Previous page" class="h-14 w-12 flex-none flex items-center justify-center" @click="$emit('prev')">
+    <div class="h-[72px] flex items-center" :class="expanded ? 'pl-5 pr-3' : 'px-1'">
+      <!-- no page buttons while the menu covers part of the page -->
+      <button v-if="!expanded" type="button" aria-label="Previous page" class="h-14 w-12 flex-none flex items-center justify-center" @click="$emit('prev')">
         <span class="material-symbols text-3xl">chevron_left</span>
       </button>
       <button type="button" :aria-label="playing ? 'Pause' : 'Play from this page'" class="h-12 w-12 flex-none rounded-full bg-fg text-bg flex items-center justify-center" @click="$emit('play-pause')">
@@ -69,7 +70,7 @@
       <button v-else type="button" aria-label="Full screen text" class="h-14 w-11 flex-none flex items-center justify-center" @click="$emit('update:fullScreen', true)">
         <span class="material-symbols text-2xl">fullscreen</span>
       </button>
-      <button type="button" aria-label="Next page" class="h-14 w-12 flex-none flex items-center justify-center" @click="$emit('next')">
+      <button v-if="!expanded" type="button" aria-label="Next page" class="h-14 w-12 flex-none flex items-center justify-center" @click="$emit('next')">
         <span class="material-symbols text-3xl">chevron_right</span>
       </button>
     </div>
