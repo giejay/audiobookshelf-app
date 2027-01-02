@@ -45,6 +45,8 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
+import java.net.SocketTimeoutException
 import java.net.URLDecoder
 import java.net.URLEncoder
 import java.nio.ByteBuffer
@@ -89,6 +91,13 @@ class VoiceCompanionManager(private val service: PlayerNotificationService) {
     private const val PROGRESS_POLL_MS = 1000L
     /** Stop polling after this many 404s in a row (a worker without the progress endpoint). */
     private const val PROGRESS_MAX_MISSES = 5
+    private const val VOICE_READ_TIMEOUT_SEC = 180L
+    /**
+     * Android Auto picks up an app's sound by its usage: USAGE_MEDIA goes to the car speakers, while
+     * USAGE_ASSISTANT may stay on the phone, where nobody hears it. So speak as media, like the book.
+     */
+    private const val VOICE_AUDIO_USAGE = AudioAttributes.USAGE_MEDIA
+    private const val NO_VOICE_MESSAGE = "This phone could not speak the answer. Check its text-to-speech settings."
   }
 
   enum class State(val wireName: String) {
@@ -149,7 +158,8 @@ class VoiceCompanionManager(private val service: PlayerNotificationService) {
   private val httpClient = OkHttpClient.Builder()
     .connectTimeout(15, TimeUnit.SECONDS)
     .writeTimeout(30, TimeUnit.SECONDS)
-    .readTimeout(60, TimeUnit.SECONDS)
+    // The worker only answers once the audio is ready; a recap may first summarize several chapters
+    .readTimeout(VOICE_READ_TIMEOUT_SEC, TimeUnit.SECONDS)
     .build()
 
   /** Short timeouts for the progress polls, which must never hold up the real request. */
@@ -240,6 +250,13 @@ class VoiceCompanionManager(private val service: PlayerNotificationService) {
     try {
       service.onVoiceError(mode, message)
     } catch (_: Exception) {}
+  }
+
+  /** A failure in words that make sense when spoken; OkHttp's own timeout message is just "timeout". */
+  private fun describeFailure(e: Exception, fallback: String): String = when (e) {
+    is SocketTimeoutException -> "Lectern took too long to answer. Try again in a minute."
+    is IOException -> "Could not reach the Lectern server."
+    else -> e.message?.takeIf { it.isNotBlank() } ?: fallback
   }
 
   private fun elapsedSuffix(): String {
@@ -394,8 +411,8 @@ class VoiceCompanionManager(private val service: PlayerNotificationService) {
           throw CancellationException("Canceled")
         }
         Log.e(TAG, "Voice Ask failed", e)
-        val msg = e.message?.takeIf { it.isNotBlank() } ?: "Sorry, something went wrong."
-        if (e.message.isNullOrBlank()) logError("ask exception: ${e.javaClass.name}")
+        val msg = describeFailure(e, "Sorry, something went wrong.")
+        logError("ask exception: ${e.javaClass.simpleName}: ${e.message}")
         reportError("ask", msg)
         try {
           playErrorChime()
@@ -495,8 +512,8 @@ class VoiceCompanionManager(private val service: PlayerNotificationService) {
           throw CancellationException("Canceled")
         }
         Log.e(TAG, "Voice Recap failed", e)
-        val msg = e.message?.takeIf { it.isNotBlank() } ?: "Sorry, couldn't load recap."
-        if (e.message.isNullOrBlank()) logError("recap exception: ${e.javaClass.name}")
+        val msg = describeFailure(e, "Sorry, couldn't load recap.")
+        logError("recap exception: ${e.javaClass.simpleName}: ${e.message}")
         reportError("recap", msg)
         try {
           playErrorChime()
@@ -688,7 +705,10 @@ class VoiceCompanionManager(private val service: PlayerNotificationService) {
 
         listener?.onResult(mode, transcript, answer, language)
         updateState(State.SPEAKING, mode, answer)
-        playMp3Bytes(bytes)
+        if (!playMp3Bytes(bytes) && answer.isNotBlank()) {
+          logInfo("$mode: couldn't play the server audio, speaking with the phone's voice instead")
+          if (!speakOnDevice(answer, language)) throw IllegalStateException(NO_VOICE_MESSAGE)
+        }
       } else {
         // Server returned JSON (e.g. TTS is configured to "device"): speak text with Android TTS
         val raw = response.body?.string().orEmpty()
@@ -705,7 +725,7 @@ class VoiceCompanionManager(private val service: PlayerNotificationService) {
 
         listener?.onResult(mode, transcript, answer, language)
         updateState(State.SPEAKING, mode, answer)
-        speakOnDevice(answer, language)
+        if (!speakOnDevice(answer, language)) throw IllegalStateException(NO_VOICE_MESSAGE)
       }
       logInfo("$mode: finished speaking${elapsedSuffix()}")
     }
@@ -1053,30 +1073,31 @@ class VoiceCompanionManager(private val service: PlayerNotificationService) {
 
   // --- Audio playback (MP3 from server TTS & on-device TTS fallback) ---
 
-  private suspend fun playMp3Bytes(bytes: ByteArray) {
+  /** Plays [bytes] to the end. Returns false when it could not be played. */
+  private suspend fun playMp3Bytes(bytes: ByteArray): Boolean {
     val tempFile = File(service.cacheDir, "lectern_voice_${System.currentTimeMillis()}.mp3")
     tempFile.writeBytes(bytes)
-    try {
-      suspendCancellableCoroutine<Unit> { cont ->
+    return try {
+      suspendCancellableCoroutine<Boolean> { cont ->
         val mp = MediaPlayer()
         activeMediaPlayer = mp
         mp.setAudioAttributes(
           AudioAttributes.Builder()
-            .setUsage(AudioAttributes.USAGE_ASSISTANT)
+            .setUsage(VOICE_AUDIO_USAGE)
             .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
             .build()
         )
         mp.setOnCompletionListener {
           activeMediaPlayer = null
           try { mp.release() } catch (_: Exception) {}
-          if (cont.isActive) cont.resume(Unit)
+          if (cont.isActive) cont.resume(true)
         }
         mp.setOnErrorListener { _, what, extra ->
           Log.e(TAG, "MediaPlayer error what=$what extra=$extra")
           logError("MediaPlayer error what=$what extra=$extra")
           activeMediaPlayer = null
           try { mp.release() } catch (_: Exception) {}
-          if (cont.isActive) cont.resume(Unit)
+          if (cont.isActive) cont.resume(false)
           true
         }
         cont.invokeOnCancellation {
@@ -1088,10 +1109,12 @@ class VoiceCompanionManager(private val service: PlayerNotificationService) {
           mp.setDataSource(tempFile.absolutePath)
           mp.prepare()
           mp.start()
+          logInfo("playing voice audio (${mp.duration} ms)")
         } catch (e: Exception) {
+          logError("couldn't play voice audio: ${e.javaClass.simpleName}: ${e.message}")
           activeMediaPlayer = null
           try { mp.release() } catch (_: Exception) {}
-          if (cont.isActive) cont.resume(Unit)
+          if (cont.isActive) cont.resume(false)
         }
       }
     } finally {
@@ -1099,10 +1122,11 @@ class VoiceCompanionManager(private val service: PlayerNotificationService) {
     }
   }
 
-  private suspend fun speakOnDevice(text: String, language: String) {
+  /** Speaks [text] with the phone's own voice. Returns false when the phone could not speak it. */
+  private suspend fun speakOnDevice(text: String, language: String): Boolean {
     val clean = text.trim()
-    if (clean.isEmpty()) return
-    suspendCancellableCoroutine<Unit> { cont ->
+    if (clean.isEmpty()) return false
+    return suspendCancellableCoroutine<Boolean> { cont ->
       mainHandler.post {
         try { activeTts?.stop() } catch (_: Exception) {}
         try { activeTts?.shutdown() } catch (_: Exception) {}
@@ -1110,7 +1134,8 @@ class VoiceCompanionManager(private val service: PlayerNotificationService) {
         var engine: TextToSpeech? = null
         engine = TextToSpeech(service) { status ->
           if (status != TextToSpeech.SUCCESS) {
-            if (cont.isActive) cont.resume(Unit)
+            logError("device TTS could not start (status=$status)")
+            if (cont.isActive) cont.resume(false)
             return@TextToSpeech
           }
           val tts = engine ?: return@TextToSpeech
@@ -1120,7 +1145,7 @@ class VoiceCompanionManager(private val service: PlayerNotificationService) {
           }
           tts.setAudioAttributes(
             AudioAttributes.Builder()
-              .setUsage(AudioAttributes.USAGE_ASSISTANT)
+              .setUsage(VOICE_AUDIO_USAGE)
               .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
               .build()
           )
@@ -1130,20 +1155,25 @@ class VoiceCompanionManager(private val service: PlayerNotificationService) {
           tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(utteranceId: String?) {}
             override fun onDone(utteranceId: String?) {
-              if (utteranceId == lastId && cont.isActive) cont.resume(Unit)
+              if (utteranceId == lastId && cont.isActive) cont.resume(true)
             }
             @Deprecated("Deprecated in Java")
             override fun onError(utteranceId: String?) {
-              if (cont.isActive) cont.resume(Unit)
+              logError("device TTS failed")
+              if (cont.isActive) cont.resume(false)
             }
             override fun onError(utteranceId: String?, errorCode: Int) {
-              if (cont.isActive) cont.resume(Unit)
+              logError("device TTS failed (code=$errorCode)")
+              if (cont.isActive) cont.resume(false)
             }
           })
           chunks.forEachIndexed { idx, chunk ->
             val id = if (idx == chunks.lastIndex) lastId else UUID.randomUUID().toString()
             val mode = if (idx == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
-            tts.speak(chunk, mode, null, id)
+            if (tts.speak(chunk, mode, null, id) != TextToSpeech.SUCCESS) {
+              logError("device TTS refused to speak")
+              if (cont.isActive) cont.resume(false)
+            }
           }
         }
         activeTts = engine
@@ -1213,7 +1243,7 @@ class VoiceCompanionManager(private val service: PlayerNotificationService) {
         offset += count
       }
       val attrs = AudioAttributes.Builder()
-        .setUsage(AudioAttributes.USAGE_ASSISTANT)
+        .setUsage(VOICE_AUDIO_USAGE)
         .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
         .build()
       val format = AudioFormat.Builder()
@@ -1247,10 +1277,10 @@ class VoiceCompanionManager(private val service: PlayerNotificationService) {
   private fun requestAudioFocus(): Boolean {
     return try {
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-        val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
+        val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
           .setAudioAttributes(
             AudioAttributes.Builder()
-              .setUsage(AudioAttributes.USAGE_ASSISTANT)
+              .setUsage(VOICE_AUDIO_USAGE)
               .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
               .build()
           )
@@ -1262,7 +1292,7 @@ class VoiceCompanionManager(private val service: PlayerNotificationService) {
         audioManager.requestAudioFocus(
           legacyFocusListener,
           AudioManager.STREAM_MUSIC,
-          AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE
+          AudioManager.AUDIOFOCUS_GAIN_TRANSIENT
         ) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
       }
     } catch (e: Exception) {
