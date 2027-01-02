@@ -386,6 +386,11 @@ export default {
           'line-height': this.ereaderSettings.lineSpacing + '%!important',
           '-webkit-text-stroke': this.ereaderSettings.textStroke / 100 + 'px ' + fontColor + '!important'
         },
+        // Text inside a line stays see-through: with a background of its own, every sentence
+        // of a read-along would cover the tails (g, p, y) of the line above it
+        'span, a, em, i, b, strong, small, cite, q, u, s, sub, sup, code, abbr': {
+          'background-color': 'transparent!important'
+        },
         a: {
           color: `${fontColor}!important`
         },
