@@ -1,227 +1,113 @@
-# Audiobookshelf Mobile App
+# Lectern
 
-Audiobookshelf is a self-hosted audiobook and podcast server.
-
-### Android (beta)
-
-Get the Android app on the [Google Play Store](https://play.google.com/store/apps/details?id=com.audiobookshelf.app)
-
-### iOS (early beta)
-
-**Beta is currently full. Apple has a hard limit of 10k beta testers. Updates will be posted in Discord.**
-
-Using Test Flight: https://testflight.apple.com/join/wiic7QIW **_(beta is full)_**
-
----
-
-[Go to the main project repo github.com/advplyr/audiobookshelf](https://github.com/advplyr/audiobookshelf) or the project site [audiobookshelf.org](https://audiobookshelf.org)
-
-Join us on [discord](https://discord.gg/pJsjuNCKRq)
-
-**Requires an Audiobookshelf server to connect with**
-
-<img alt="Screenshot" src="https://github.com/advplyr/audiobookshelf-app/raw/master/screenshots/DeviceDemoScreens.png" />
-
-## Contributing
-
-This application is built using [NuxtJS](https://nuxtjs.org/) and [Capacitor](https://capacitorjs.com/) in order to run on both iOS and Android on the same code base.
-
-### Localization
-
-Thank you to [Weblate](https://hosted.weblate.org/engage/audiobookshelf/) for hosting our localization infrastructure pro-bono. If you want to see Audiobookshelf in your language, please help us localize. Additional information on helping with the translations [here](https://www.audiobookshelf.org/faq#how-do-i-help-with-translations). <a href="https://hosted.weblate.org/engage/audiobookshelf/"> <img src="https://hosted.weblate.org/widget/audiobookshelf/abs-mobile-app/horizontal-auto.svg" alt="Translation status" /> </a>
-
-### Windows Environment Setup for Android
-
-Required Software:
-
-- [Git](https://git-scm.com/downloads)
-- [Node.js](https://nodejs.org/en/) (version 20)
-- Code editor of choice([VSCode](https://code.visualstudio.com/download), etc)
-- [Android Studio](https://developer.android.com/studio)
-- [Android SDK](https://developer.android.com/studio)
-
-<details>
-<summary>Install the required software with <a href=(https://docs.microsoft.com/en-us/windows/package-manager/winget/#production-recommended)>winget</a></summary>
+An Android app for [Audiobookshelf](https://www.audiobookshelf.org/) where you
+read and listen at the same time: the ebook highlights each sentence while the
+audiobook plays, and the page turns with the narrator.
 
 <p>
-Note: This requires a PowerShell prompt with winget installed.  You should be able to copy and paste the code block to install.  If you use an elevated PowerShell prompt, UAC will not pop up during the installs.
-
-```PowerShell
-winget install -e --id Git.Git; `
-winget install -e --id Microsoft.VisualStudioCode; `
-winget install -e --id  Google.AndroidStudio; `
-winget install -e --id OpenJS.NodeJS --version 20.11.0;
-```
-
-![](/screenshots/dev_setup_windows_winget.png)
-
+  <img src="screenshots/lectern/reader.png" width="200" alt="The reader highlights the sentence being narrated, with a slim player bar below">
+  <img src="screenshots/lectern/reader-menu.png" width="200" alt="The full bars: contents, reader settings and the chapter slider">
+  <img src="screenshots/lectern/recap.png" width="200" alt="A spoiler-free recap of the book so far">
+  <img src="screenshots/lectern/home.png" width="200" alt="The home screen with two shelves of books">
 </p>
-</details>
-<br>
 
-Your Windows environment should now be set up and ready to proceed!
+*The screenshots show public-domain books with home-made covers. The recap text
+is an example.*
 
-### Mac Environment Setup for Android
+Lectern is a fork of the
+[Audiobookshelf app](https://github.com/advplyr/audiobookshelf-app) and keeps
+what that app does, from streaming and downloads to Android Auto. It adds:
 
-Required Software:
+- **Read-along.** The sentence you hear is highlighted, also offline once the
+  book is downloaded.
+- **A reader made for it.** See the audio time of the page you are on, turn
+  pages without opening a menu, and jump back to where the audio was.
+- **An optional AI companion.** A recap of the story so far, an X-Ray of
+  people and places, and answers to your questions, based only on the text
+  before your position. It uses an AI provider you choose, or a model on your
+  own hardware. It is off until you set it up.
 
-- [Android Studio](https://developer.android.com/studio)
-- [Node.js](https://nodejs.org/en/) (version 20)
-- [Cocoapods](https://guides.cocoapods.org/using/getting-started.html#installation)
-- [Android SDK](https://developer.android.com/studio)
+This is a hobby project and an early version. It is not made or supported by
+the Audiobookshelf team, so please don't report Lectern's problems to them.
 
-<details>
-<summary>Install the required software with <a href=(https://brew.sh/)>homebrew</a></summary>
+## Install
 
-<p>
+You need an Android phone (Android 7 or newer) and your own
+[Audiobookshelf server](https://www.audiobookshelf.org/), version 2.26 or
+newer. There is no iOS version.
 
-```zsh
-brew install android-studio node cocoapods
-```
+1. On your phone, open the
+   [latest release](https://github.com/giejay/lectern-app/releases/latest) and
+   download the `lectern-….apk` file.
+2. Open the downloaded file. The first time, Android asks whether your browser
+   may install apps: allow it, go back, and tap **Install**.
+3. Open Lectern and log in to your Audiobookshelf server as usual.
 
-</p>
-</details>
+Lectern installs next to the official Audiobookshelf app, so you can try it
+without losing anything. Downloaded books are not shared between the two.
 
-### Start working on the Android app
+To update, install a newer APK over the old one. You keep your login and
+downloads.
 
-Clone or fork the project from terminal or powershell and `cd` into the project directory.
+If you log in with SSO (OpenID Connect) and have both apps installed, Android
+may ask which one to open after signing in. Choose Lectern.
 
-Install the required node packages:
+## Set up read-along
 
-```shell
-npm install
-```
+Lectern already works as a normal Audiobookshelf app. For read-along and the AI
+companion you also run
+**[lectern-server](https://github.com/giejay/lectern-server)**, a Docker
+container next to Audiobookshelf that matches each ebook to its audiobook.
 
-<details>
-<summary>Expand for screenshot</summary>
+1. Follow the
+   [lectern-server install guide](https://github.com/giejay/lectern-server#install-step-by-step).
+2. In the app, open the menu, **Settings**, and scroll to **Lectern**. Enter the
+   server's address, for example `http://192.168.1.10:8090`, and tap
+   **Save and test**.
+3. Open a book that has both an EPUB and audio. If its read-along isn't there
+   yet, tap **⋮** and choose **Create read-along**.
+4. When it's ready, tap **Read**, then play.
 
-![](/screenshots/dev_setup_android_npm_install.png)
+## Using the reader
 
-</details>
-<br>
+| Do this | To |
+| --- | --- |
+| Tap the right side, or swipe left | Go to the next page |
+| Tap the left third, or swipe right | Go back a page |
+| Tap the top, or the bottom quarter | Open the full bars: contents, settings and the chapter slider |
+| Tap the page while the bars are open | Close them. The page doesn't turn |
+| Tap the full-screen button in the slim bar | Hide the player and keep one line with the time |
+| Press and hold a sentence | Play from there, copy it or highlight it |
 
-Generate static web app:
+Turning a page yourself pauses the audio and moves it to the first sentence of
+that page. The yellow button takes you back to where you were listening.
 
-```shell
+## Build it yourself
+
+You need Node.js 20, Java 21 and the Android SDK.
+
+```sh
+npm ci
 npm run generate
+npx cap sync android
+./android/gradlew assembleDebug -p android
 ```
 
-<details>
-<summary>Expand for screenshot</summary>
+The APK ends up in `android/app/build/outputs/apk/debug/`. After changing the
+web part, run `npm run generate` and `npx cap sync android` again. The app is
+built with [NuxtJS](https://nuxtjs.org/) and
+[Capacitor](https://capacitorjs.com/).
 
-![](/screenshots/dev_setup_android_npm_run.png)
+GitHub also builds an APK for every push, under
+[Actions](https://github.com/giejay/lectern-app/actions/workflows/build-apk.yml).
+Those are test builds. To make a release, set the same version in
+`package.json` and `android/app/build.gradle`, and push a tag such as `v0.1.0`:
+it creates a draft release with the APK.
 
-</details>
-<br>
+## Credits and license
 
-Copy web app into native android/ios folders:
+- [Audiobookshelf](https://github.com/advplyr/audiobookshelf-app) by advplyr and
+  contributors, the app this is built on
+- [Storyteller](https://storyteller-platform.gitlab.io/storyteller/), whose aligner matches the text to the audio
 
-```shell
-npx cap sync
-```
-
-<details>
-<summary>Expand for screenshot</summary>
-
-![](/screenshots/dev_setup_android_cap_sync.png)
-
-</details>
-<br>
-
-Open Android Studio:
-
-```shell
-npx cap open android
-```
-
-<details>
-<summary>Expand for screenshot</summary>
-
-![](/screenshots/dev_setup_cap_android.png)
-
-</details>
-<br>
-
-Start coding!
-
-After making changes to the JS layer you need to rebuild the nuxt pages and sync them to the native shells:
-
-```shell
-npm run sync
-```
-
-### Mac Environment Setup for iOS
-
-Required Software:
-
-- [Xcode](https://developer.apple.com/xcode/)
-- [Node.js](https://nodejs.org/en/)
-- [Cocoapods](https://guides.cocoapods.org/using/getting-started.html#installation)
-
-### Start working on the iOS app
-
-Clone or fork the project in the terminal and `cd` into the project directory.
-
-Install the required node packages:
-
-```shell
-npm install
-```
-
-<details>
-<summary>Expand for screenshot</summary>
-
-![](/screenshots/dev_setup_ios_npm_install.png)
-
-</details>
-<br>
-
-Generate static web app:
-
-```shell
-npm run generate
-```
-
-<details>
-<summary>Expand for screenshot</summary>
-
-![](/screenshots/dev_setup_ios_npm_generate.png)
-
-</details>
-<br>
-
-Copy web app into native android/ios folders:
-
-```shell
-npx cap sync
-```
-
-<details>
-<summary>Expand for screenshot</summary>
-
-![](/screenshots/dev_setup_ios_cap_sync.png)
-
-</details>
-<br>
-
-Open Xcode:
-
-```shell
-npx cap open ios
-```
-
-<details>
-<summary>Expand for screenshot</summary>
-
-![](/screenshots/dev_setup_ios_cap_open.png)
-
-</details>
-<br>
-
-Start coding!
-
-After making changes to the JS layer you need to rebuild the nuxt pages and sync them to the native shells:
-
-```shell
-npm run sync
-```
+Licensed under the [GPL-3.0](LICENSE), like the original.

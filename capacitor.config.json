@@ -1,6 +1,6 @@
 {
-  "appId": "com.audiobookshelf.app",
-  "appName": "audiobookshelf-app",
+  "appId": "nl.giejay.lectern",
+  "appName": "Lectern",
   "webDir": "dist",
   "plugins": {
     "CapacitorHttp": {

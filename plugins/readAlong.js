@@ -1,4 +1,4 @@
-// Read-along: talks to a readaloud-worker (a separate service next to the
+// Read-along: talks to a lectern-server (a separate service next to the
 // Audiobookshelf server) that builds "<book>.readaloud.epub" files, and finds
 // those files on library items. The worker checks the user's own
 // Audiobookshelf token, so no extra login is needed.
@@ -85,7 +85,7 @@ export default function ({ store, $nativeHttp }, inject) {
       const retried = typeof opts === 'boolean' ? opts : Boolean(opts?.retried)
       const extraHeaders = typeof opts === 'object' && opts?.headers ? opts.headers : {}
       const base = await this.getWorkerUrl()
-      if (!base) throw new Error('No read-along server set (Settings)')
+      if (!base) throw new Error('No Lectern server set (Settings)')
       const headers = { Authorization: `Bearer ${store.getters['user/getToken']}`, ...extraHeaders }
       if (data) headers['Content-Type'] = 'application/json'
 
@@ -93,7 +93,7 @@ export default function ({ store, $nativeHttp }, inject) {
       try {
         res = await CapacitorHttp.request({ method, url: `${base}${path}`, data, headers })
       } catch (error) {
-        throw new Error(`Can't reach the read-along server at ${base}`)
+        throw new Error(`Can't reach the Lectern server at ${base}`)
       }
 
       if (res.status === 401 && !retried) {
@@ -104,7 +104,7 @@ export default function ({ store, $nativeHttp }, inject) {
       }
       if (res.status >= 400) {
         const body = typeof res.data === 'string' ? safeJson(res.data) : res.data
-        const err = new Error(body?.error || `Read-along server returned ${res.status}`)
+        const err = new Error(body?.error || `Lectern server returned ${res.status}`)
         err.status = res.status
         throw err
       }

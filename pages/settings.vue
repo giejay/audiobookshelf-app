@@ -160,9 +160,9 @@
     </div>
 
     <!-- Read-along settings -->
-    <p class="uppercase text-xs font-semibold text-fg-muted mb-2 mt-10">Read-along</p>
+    <p class="uppercase text-xs font-semibold text-fg-muted mb-2 mt-10">Lectern</p>
     <div class="py-3 flex items-center">
-      <p class="pr-4 w-36">Read-along server</p>
+      <p class="pr-4 w-36">Lectern server</p>
       <ui-text-input v-model="readAlongWorkerUrl" placeholder="http://192.168.1.10:8090" style="max-width: 220px" />
     </div>
     <div class="pb-3 flex items-center">

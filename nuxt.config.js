@@ -6,16 +6,18 @@ export default {
   telemetry: false,
   env: {
     PROD: '1',
-    ANDROID_APP_URL: 'https://play.google.com/store/apps/details?id=com.audiobookshelf.app',
+    ANDROID_APP_URL: 'https://github.com/giejay/lectern-app/releases',
     IOS_APP_URL: ''
   },
 
   publicRuntimeConfig: {
-    version: pkg.version
+    version: pkg.version,
+    // The commit a CI build was made from, to tell test builds of one version apart
+    build: (process.env.GITHUB_SHA || '').slice(0, 7)
   },
 
   head: {
-    title: 'Audiobookshelf',
+    title: 'Lectern',
     htmlAttrs: {
       lang: 'en'
     },
